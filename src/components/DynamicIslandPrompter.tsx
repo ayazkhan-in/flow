@@ -1,28 +1,31 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
+  X,
+  Video,
+  Mic,
+  Settings,
   Play,
   Pause,
   RotateCcw,
-  ExternalLink,
+  Plus,
+  Minus,
   ShieldCheck,
-  ChevronUp,
-  ChevronDown,
-  SkipBack,
-  SkipForward,
-  Eye,
+  ChevronRight,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { PrompterSettings } from '../types';
-import { parseScriptToLines, formatTime, ParsedLine } from '../utils/scriptParser';
 
 interface DynamicIslandPrompterProps {
   script: string;
   settings: PrompterSettings;
   isPreview?: boolean;
   onExit?: () => void;
+  onUpdateSettings?: (settings: Partial<PrompterSettings>) => void;
   onStateChange?: (state: {
     isPlaying: boolean;
-    currentLineIndex: number;
-    totalLines: number;
+    currentWordIndex: number;
+    totalWords: number;
     progress: number;
   }) => void;
 }
@@ -32,87 +35,89 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
   settings,
   isPreview = false,
   onExit,
+  onUpdateSettings,
   onStateChange,
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentLineIndex, setCurrentLineIndex] = useState(0);
-  const [elapsedTime, setElapsedTime] = useState(0);
-  const [isHovered, setIsHovered] = useState(false);
+  const [currentWordIndex, setCurrentWordIndex] = useState(0);
+  const [showSettingsPopover, setShowSettingsPopover] = useState(false);
+  const [isMicActive, setIsMicActive] = useState(true);
+  const [isCameraActive, setIsCameraActive] = useState(true);
 
-  // Parse lines based on current speed
-  const lines: ParsedLine[] = useMemo(() => {
-    return parseScriptToLines(script, settings.speed);
-  }, [script, settings.speed]);
+  // Clean script text and split into words
+  const words = useMemo(() => {
+    const raw = script.trim()
+      ? script.trim()
+      : "Quick Q2 update: revenue is up 14%, activation reached 68%, and churn is down to 3.1%. We're still two points below our annual target, but early indicators look promising.";
+    return raw.split(/\s+/).filter(Boolean);
+  }, [script]);
 
-  const totalLines = lines.length;
-  const totalDuration = useMemo(() => {
-    return lines.length > 0 ? lines[lines.length - 1].endTime : 0;
-  }, [lines]);
+  const totalWords = words.length;
 
-  const animFrameRef = useRef<number | null>(null);
-  const lastTimestampRef = useRef<number | null>(null);
+  // Words per minute timing
+  // e.g. 130 WPM = 130 / 60 words per second -> interval per word = (60 / 130) * 1000 ms
+  const msPerWord = Math.max((60 / Math.max(settings.speed, 60)) * 1000, 150);
 
-  // Sync state upward
+  const containerRef = useRef<HTMLDivElement>(null);
+  const activeWordRef = useRef<HTMLSpanElement>(null);
+
+  // Auto-scroll the text container so the currently active word stays in the upper-center view
   useEffect(() => {
-    const progress = totalDuration > 0 ? Math.min(elapsedTime / totalDuration, 1) : 0;
+    if (activeWordRef.current && containerRef.current) {
+      const container = containerRef.current;
+      const wordElem = activeWordRef.current;
+
+      const containerTop = container.offsetTop;
+      const wordTop = wordElem.offsetTop;
+      const relativeTop = wordTop - containerTop;
+
+      // Smooth scroll if word moves beyond the top 2 lines
+      if (relativeTop > 60) {
+        container.scrollTo({
+          top: relativeTop - 30,
+          behavior: 'smooth',
+        });
+      } else if (relativeTop < 20) {
+        container.scrollTo({
+          top: 0,
+          behavior: 'smooth',
+        });
+      }
+    }
+  }, [currentWordIndex]);
+
+  // Main playback timer
+  useEffect(() => {
+    if (!isPlaying) return;
+
+    const timer = setInterval(() => {
+      setCurrentWordIndex((prev) => {
+        if (prev < totalWords - 1) {
+          return prev + 1;
+        } else {
+          setIsPlaying(false);
+          return prev;
+        }
+      });
+    }, msPerWord);
+
+    return () => clearInterval(timer);
+  }, [isPlaying, msPerWord, totalWords]);
+
+  // Notify parent of state changes
+  useEffect(() => {
+    const progress = totalWords > 0 ? (currentWordIndex + 1) / totalWords : 0;
     onStateChange?.({
       isPlaying,
-      currentLineIndex,
-      totalLines,
+      currentWordIndex,
+      totalWords,
       progress,
     });
-  }, [isPlaying, currentLineIndex, totalLines, elapsedTime, totalDuration, onStateChange]);
+  }, [isPlaying, currentWordIndex, totalWords, onStateChange]);
 
-  // Main playback loop
-  useEffect(() => {
-    if (!isPlaying) {
-      if (animFrameRef.current) {
-        cancelAnimationFrame(animFrameRef.current);
-        animFrameRef.current = null;
-      }
-      lastTimestampRef.current = null;
-      return;
-    }
-
-    const tick = (now: number) => {
-      if (lastTimestampRef.current === null) {
-        lastTimestampRef.current = now;
-      }
-      const deltaSeconds = (now - lastTimestampRef.current) / 1000;
-      lastTimestampRef.current = now;
-
-      setElapsedTime((prevTime) => {
-        const newTime = prevTime + deltaSeconds;
-
-        // Find which line corresponds to newTime
-        const nextIdx = lines.findIndex((line) => newTime >= line.startTime && newTime < line.endTime);
-
-        if (nextIdx !== -1 && nextIdx !== currentLineIndex) {
-          setCurrentLineIndex(nextIdx);
-        } else if (newTime >= totalDuration && totalDuration > 0) {
-          setIsPlaying(false);
-          return totalDuration;
-        }
-
-        return newTime;
-      });
-
-      animFrameRef.current = requestAnimationFrame(tick);
-    };
-
-    animFrameRef.current = requestAnimationFrame(tick);
-
-    return () => {
-      if (animFrameRef.current) {
-        cancelAnimationFrame(animFrameRef.current);
-      }
-    };
-  }, [isPlaying, lines, currentLineIndex, totalDuration]);
-
-  // Keyboard handlers
+  // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't intercept typing if active element is a textarea or input
       if (
         document.activeElement instanceof HTMLInputElement ||
         document.activeElement instanceof HTMLTextAreaElement
@@ -126,12 +131,12 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
       } else if (e.code === 'KeyR') {
         e.preventDefault();
         handleRestart();
-      } else if (e.code === 'ArrowDown') {
+      } else if (e.code === 'ArrowDown' || e.code === 'ArrowRight') {
         e.preventDefault();
-        handleNextLine();
-      } else if (e.code === 'ArrowUp') {
+        setCurrentWordIndex((p) => Math.min(p + 5, totalWords - 1));
+      } else if (e.code === 'ArrowUp' || e.code === 'ArrowLeft') {
         e.preventDefault();
-        handlePrevLine();
+        setCurrentWordIndex((p) => Math.max(p - 5, 0));
       } else if (e.code === 'Escape') {
         e.preventDefault();
         onExit?.();
@@ -140,9 +145,9 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [lines, onExit]);
+  }, [totalWords, onExit]);
 
-  // Listen to IPC actions from Electron (e.g. global hotkeys Alt+Space, etc.)
+  // Listen to IPC actions from Electron
   useEffect(() => {
     if (window.electronAPI?.onActionTriggered) {
       const unsub = window.electronAPI.onActionTriggered((action) => {
@@ -151,199 +156,259 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
         } else if (action === 'restart') {
           handleRestart();
         } else if (action === 'speed-up') {
-          // Handled via settings update
+          onUpdateSettings?.({ speed: Math.min(settings.speed + 10, 240) });
         } else if (action === 'speed-down') {
-          // Handled via settings update
+          onUpdateSettings?.({ speed: Math.max(settings.speed - 10, 70) });
         }
       });
       return unsub;
     }
-  }, [lines]);
+  }, [settings.speed, onUpdateSettings]);
 
   const handleRestart = () => {
-    setElapsedTime(0);
-    setCurrentLineIndex(0);
+    setCurrentWordIndex(0);
     setIsPlaying(false);
-  };
-
-  const handlePrevLine = () => {
-    if (currentLineIndex > 0) {
-      const targetIdx = currentLineIndex - 1;
-      setCurrentLineIndex(targetIdx);
-      setElapsedTime(lines[targetIdx].startTime);
+    if (containerRef.current) {
+      containerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
-  const handleNextLine = () => {
-    if (currentLineIndex < totalLines - 1) {
-      const targetIdx = currentLineIndex + 1;
-      setCurrentLineIndex(targetIdx);
-      setElapsedTime(lines[targetIdx].startTime);
-    }
-  };
-
-  const currentLine = lines[currentLineIndex] || { text: '' };
-  const prevLine = currentLineIndex > 0 ? lines[currentLineIndex - 1] : null;
-  const nextLine = currentLineIndex < totalLines - 1 ? lines[currentLineIndex + 1] : null;
-
-  const progressPercent = totalDuration > 0 ? (elapsedTime / totalDuration) * 100 : 0;
-  const opacityValue = (settings.opacity || 92) / 100;
+  const isDark = settings.theme === 'dark';
+  const opacityVal = (settings.opacity || 96) / 100;
 
   return (
-    <div
-      className="flex flex-col items-center justify-center select-none"
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-    >
-      {/* Dynamic Island Capsule */}
+    <div className="relative flex flex-col items-center justify-start select-none">
+      {/* The Dynamic Island Card */}
       <div
-        className={`relative transition-all duration-300 rounded-[28px] overflow-hidden ${
-          settings.notchGlow ? 'glass-notch-glow' : 'glass-notch'
+        className={`relative transition-all duration-300 overflow-hidden ${
+          isDark ? 'notch-card-dark text-white' : 'notch-card-light text-zinc-900'
         }`}
         style={{
           width: isPreview ? '100%' : `${settings.width}px`,
           maxWidth: `${settings.width}px`,
-          backgroundColor: `rgba(10, 10, 14, ${opacityValue})`,
-          padding: '10px 18px',
+          backgroundColor: isDark
+            ? `rgba(18, 18, 23, ${opacityVal})`
+            : `rgba(255, 255, 255, ${opacityVal})`,
+          padding: '12px 24px 14px 24px',
         }}
       >
-        {/* Top Status Bar in the Notch */}
-        <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400 mb-1 px-1 border-b border-white/[0.06] pb-1">
-          {/* Left: Speed & Line count */}
-          <div className="flex items-center space-x-2">
-            <span className="inline-flex items-center space-x-1 bg-white/[0.08] px-1.5 py-0.5 rounded text-[10px] font-semibold text-zinc-200">
-              <span>{settings.speed}</span>
-              <span className="text-[9px] text-zinc-400 font-sans">WPM</span>
-            </span>
-            <span className="text-[10px] text-zinc-400">
-              Line {currentLineIndex + 1}/{totalLines}
-            </span>
-          </div>
+        {/* Top Header Row (Close icon on left, Camera, Mic, Settings on right) */}
+        <div className="flex items-center justify-between pb-2">
+          {/* Left: Close icon */}
+          <button
+            onClick={onExit}
+            className={`p-1 rounded-md transition-colors ${
+              isDark ? 'text-zinc-400 hover:text-white hover:bg-white/10' : 'text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100'
+            }`}
+            title="Return to script editor (Escape)"
+          >
+            <X className="w-4 h-4 stroke-[2.2]" />
+          </button>
 
-          {/* Center: Live / Pause Indicator */}
-          <div className="flex items-center space-x-1.5">
-            <span
-              className={`w-2 h-2 rounded-full transition-all duration-300 ${
-                isPlaying ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]' : 'bg-amber-400'
+          {/* Right Icons: Camera, Mic, Settings */}
+          <div className="flex items-center space-x-3.5">
+            <button
+              onClick={() => setIsCameraActive(!isCameraActive)}
+              className={`transition-colors p-0.5 ${
+                isCameraActive
+                  ? isDark ? 'text-zinc-300 hover:text-white' : 'text-zinc-600 hover:text-zinc-900'
+                  : 'text-zinc-300 line-through'
               }`}
-            />
-            <span className="text-[10px] uppercase tracking-wider font-semibold text-zinc-300 font-sans">
-              {isPlaying ? 'Prompter Live' : 'Paused'}
-            </span>
-          </div>
+              title="Camera status"
+            >
+              <Video className="w-4 h-4 stroke-[1.9]" />
+            </button>
 
-          {/* Right: Capture Exclusion Badge & Timer */}
-          <div className="flex items-center space-x-2">
-            {settings.captureExclusion && (
-              <span
-                className="inline-flex items-center space-x-0.5 text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded text-[9px] font-medium"
-                title="Windows native WDA_EXCLUDEFROMCAPTURE active: Hidden from screen recordings, OBS, Teams & Zoom"
+            <button
+              onClick={() => setIsMicActive(!isMicActive)}
+              className={`transition-colors p-0.5 ${
+                isMicActive
+                  ? 'text-blue-600 hover:text-blue-700'
+                  : 'text-zinc-300 line-through'
+              }`}
+              title="Microphone speech detection active"
+            >
+              <Mic className="w-4 h-4 stroke-[2]" />
+            </button>
+
+            <div className="relative">
+              <button
+                onClick={() => setShowSettingsPopover(!showSettingsPopover)}
+                className={`transition-colors p-0.5 ${
+                  showSettingsPopover
+                    ? 'text-blue-600'
+                    : isDark ? 'text-zinc-400 hover:text-white' : 'text-zinc-500 hover:text-zinc-900'
+                }`}
+                title="Settings & Appearance"
               >
-                <ShieldCheck className="w-3 h-3" />
-                <span>Private</span>
-              </span>
-            )}
-            <span className="text-[10px] text-zinc-300">
-              {formatTime(elapsedTime)} / {formatTime(totalDuration)}
-            </span>
+                <Settings className="w-4 h-4 stroke-[1.9]" />
+              </button>
+
+              {/* Quick Settings Dropdown Popover */}
+              {showSettingsPopover && (
+                <div
+                  className={`absolute right-0 top-7 w-60 rounded-2xl p-3.5 shadow-2xl z-50 border text-xs space-y-3 ${
+                    isDark
+                      ? 'bg-zinc-900/95 border-zinc-700/80 text-zinc-100'
+                      : 'bg-white/95 border-zinc-200 text-zinc-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between border-b pb-2 border-zinc-200 dark:border-zinc-800">
+                    <span className="font-semibold text-[11px] tracking-wide uppercase text-zinc-400">
+                      Quick Tuning
+                    </span>
+                    <button
+                      onClick={() =>
+                        onUpdateSettings?.({
+                          theme: isDark ? 'light' : 'dark',
+                        })
+                      }
+                      className="p-1 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500"
+                      title="Toggle light / dark appearance"
+                    >
+                      {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-zinc-600" />}
+                    </button>
+                  </div>
+
+                  {/* Speed */}
+                  <div>
+                    <div className="flex justify-between mb-1">
+                      <span className="text-zinc-500">Speed</span>
+                      <span className="font-mono font-semibold">{settings.speed} WPM</span>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <button
+                        onClick={() => onUpdateSettings?.({ speed: Math.max(settings.speed - 10, 70) })}
+                        className="p-1 rounded bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <input
+                        type="range"
+                        min="80"
+                        max="220"
+                        step="5"
+                        value={settings.speed}
+                        onChange={(e) => onUpdateSettings?.({ speed: Number(e.target.value) })}
+                        className="w-full accent-blue-600"
+                      />
+                      <button
+                        onClick={() => onUpdateSettings?.({ speed: Math.min(settings.speed + 10, 240) })}
+                        className="p-1 rounded bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Font Size */}
+                  <div>
+                    <div className="flex justify-between mb-1">
+                      <span className="text-zinc-500">Text Size</span>
+                      <span className="font-mono font-semibold">{settings.fontSize}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="16"
+                      max="32"
+                      step="1"
+                      value={settings.fontSize}
+                      onChange={(e) => onUpdateSettings?.({ fontSize: Number(e.target.value) })}
+                      className="w-full accent-blue-600"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
-        {/* 3-Line Vertical Reading Zone */}
+        {/* Text Presentation Reading Area */}
         <div
-          className="relative flex flex-col justify-center items-center text-center overflow-hidden"
+          ref={containerRef}
+          onClick={() => setIsPlaying(!isPlaying)}
+          className="cursor-pointer overflow-hidden transition-all duration-150"
           style={{
-            height: '76px',
-            fontSize: `${settings.fontSize}px`,
+            maxHeight: '115px',
             lineHeight: settings.lineHeight,
+            fontSize: `${settings.fontSize}px`,
+            letterSpacing: '-0.015em',
           }}
         >
-          {/* Previous Line (dimmed context) */}
-          <div
-            className="w-full text-zinc-400 text-xs md:text-sm font-normal truncate opacity-35 transition-all duration-300"
-            style={{ fontSize: `${Math.max(settings.fontSize - 6, 12)}px` }}
-          >
-            {prevLine ? prevLine.text : '• • •'}
-          </div>
+          <div className="flex flex-wrap items-baseline gap-x-[0.28em] gap-y-[0.1em] text-left">
+            {words.map((word, idx) => {
+              const isPast = idx < currentWordIndex;
+              const isCurrent = idx === currentWordIndex;
+              const isFuture = idx > currentWordIndex;
 
-          {/* Current Focal Line (active speaking line, bright & crisp) */}
-          <div className="relative w-full my-0.5 px-3 py-0.5 flex items-center justify-center">
-            {settings.highlightActiveLine && (
-              <div className="absolute inset-x-2 inset-y-0 bg-blue-500/10 rounded-lg -z-0 border border-blue-400/20 shadow-[inset_0_1px_1px_rgba(255,255,255,0.05)]" />
-            )}
-            <span className="relative z-10 text-white font-semibold tracking-tight transition-all duration-200 drop-shadow-[0_1px_3px_rgba(0,0,0,0.8)]">
-              {currentLine.text || 'Script ended'}
-            </span>
-          </div>
-
-          {/* Next Line (anticipatory reading context) */}
-          <div
-            className="w-full text-zinc-300 text-xs md:text-sm font-normal truncate opacity-45 transition-all duration-300"
-            style={{ fontSize: `${Math.max(settings.fontSize - 5, 12)}px` }}
-          >
-            {nextLine ? nextLine.text : '• • •'}
+              return (
+                <span
+                  key={idx}
+                  ref={isCurrent ? activeWordRef : null}
+                  className={`transition-all duration-150 inline-block ${
+                    isCurrent
+                      ? isDark
+                        ? 'text-white font-semibold drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]'
+                        : 'text-zinc-950 font-semibold'
+                      : isPast
+                      ? isDark
+                        ? 'text-zinc-300 font-medium'
+                        : 'text-zinc-900 font-medium'
+                      : isDark
+                      ? 'text-zinc-500 font-normal opacity-50'
+                      : 'text-zinc-400 font-normal opacity-60'
+                  }`}
+                >
+                  {word}
+                </span>
+              );
+            })}
           </div>
         </div>
 
-        {/* Subtle Bottom Progress Bar */}
-        <div className="w-full bg-white/[0.08] h-[3px] rounded-full overflow-hidden mt-1">
+        {/* Bottom Audio Waveform & Status Indicator Pill */}
+        <div className="flex items-center justify-center pt-2.5">
           <div
-            className="h-full bg-gradient-to-r from-blue-500 to-cyan-400 transition-all duration-150 ease-out"
-            style={{ width: `${progressPercent}%` }}
-          />
-        </div>
+            onClick={() => setIsPlaying(!isPlaying)}
+            className="cursor-pointer inline-flex items-center space-x-2 py-0.5 px-3 rounded-full transition-all hover:bg-zinc-100/80 dark:hover:bg-zinc-800/80"
+          >
+            {/* Blue animated waveform bars */}
+            <div className="flex items-center space-x-[2.5px] h-4">
+              <span
+                className={`w-[2.5px] bg-blue-600 rounded-full ${
+                  isPlaying ? 'animate-wave-1' : 'h-[4px]'
+                }`}
+              />
+              <span
+                className={`w-[2.5px] bg-blue-600 rounded-full ${
+                  isPlaying ? 'animate-wave-2' : 'h-[7px]'
+                }`}
+              />
+              <span
+                className={`w-[2.5px] bg-blue-600 rounded-full ${
+                  isPlaying ? 'animate-wave-3' : 'h-[11px]'
+                }`}
+              />
+              <span
+                className={`w-[2.5px] bg-blue-600 rounded-full ${
+                  isPlaying ? 'animate-wave-2' : 'h-[7px]'
+                }`}
+              />
+              <span
+                className={`w-[2.5px] bg-blue-600 rounded-full ${
+                  isPlaying ? 'animate-wave-1' : 'h-[4px]'
+                }`}
+              />
+            </div>
 
-        {/* Floating Quick Action Overlay (Reveals on Hover) */}
-        <div
-          className={`absolute inset-0 bg-black/85 backdrop-blur-md rounded-[28px] flex items-center justify-between px-5 transition-opacity duration-200 z-20 ${
-            isHovered ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
-          }`}
-        >
-          <div className="flex items-center space-x-1.5 text-zinc-300">
-            <button
-              onClick={handlePrevLine}
-              className="p-1.5 hover:bg-white/10 rounded-full transition-colors"
-              title="Previous Line (Arrow Up)"
+            {/* Status Text (e.g. "Pausing with you" as in the reference image) */}
+            <span
+              className={`text-[12px] font-medium tracking-tight ${
+                isDark ? 'text-zinc-400' : 'text-zinc-500'
+              }`}
             >
-              <SkipBack className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => setIsPlaying(!isPlaying)}
-              className="p-2 bg-blue-600 hover:bg-blue-500 text-white rounded-full transition-transform active:scale-95 shadow-lg shadow-blue-600/30"
-              title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-            >
-              {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-white" />}
-            </button>
-            <button
-              onClick={handleNextLine}
-              className="p-1.5 hover:bg-white/10 rounded-full transition-colors"
-              title="Next Line (Arrow Down)"
-            >
-              <SkipForward className="w-4 h-4" />
-            </button>
-            <button
-              onClick={handleRestart}
-              className="p-1.5 hover:bg-white/10 rounded-full transition-colors ml-1"
-              title="Restart from beginning (R)"
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="flex items-center space-x-2 text-xs text-zinc-300">
-            <span className="font-mono bg-white/10 px-2 py-0.5 rounded text-[11px]">
-              {settings.speed} WPM
+              {isPlaying ? 'Pausing with you' : 'Paused • Press Space'}
             </span>
-            {onExit && (
-              <button
-                onClick={onExit}
-                className="flex items-center space-x-1 px-2.5 py-1 bg-white/10 hover:bg-red-500/20 hover:text-red-300 rounded-lg text-xs font-medium transition-colors"
-                title="Return to script editor (Escape)"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Editor</span>
-              </button>
-            )}
           </div>
         </div>
       </div>

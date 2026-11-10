@@ -11,6 +11,7 @@ export interface PrompterSettings {
   highlightActiveLine: boolean; // spotlight current line
   showTimeRemaining: boolean;
   notchGlow: boolean; // subtle glowing border
+  theme: 'light' | 'dark'; // Clean luminous light or Obsidian dark
 }
 
 export interface DisplayInfo {

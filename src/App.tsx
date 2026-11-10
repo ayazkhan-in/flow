@@ -75,17 +75,18 @@ export const App: React.FC = () => {
 
       {/* Browser Overlay Simulation (For Web Preview without native Electron window) */}
       {browserOverlayMode && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex flex-col items-center justify-start pt-3">
-          <div className="relative">
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex flex-col items-center justify-start pt-0">
+          <div className="relative w-full flex justify-center">
             <DynamicIslandPrompter
               script={script}
               settings={settings}
               isPreview={false}
               onExit={() => setBrowserOverlayMode(false)}
+              onUpdateSettings={(newSettings) => setSettings((p) => ({ ...p, ...newSettings }))}
             />
           </div>
-          <div className="mt-4 text-xs text-zinc-400 bg-zinc-900/80 px-3 py-1.5 rounded-full border border-white/10">
-            Press <kbd className="px-1.5 py-0.5 bg-white/10 rounded font-mono text-[10px]">Esc</kbd> to return to editor
+          <div className="mt-4 text-xs text-white/90 bg-black/60 px-3.5 py-1.5 rounded-full border border-white/20 shadow-lg">
+            Press <kbd className="px-1.5 py-0.5 bg-white/20 rounded font-mono text-[10px]">Esc</kbd> to return to editor
           </div>
         </div>
       )}
