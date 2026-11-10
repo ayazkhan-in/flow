@@ -67,17 +67,17 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
       const container = containerRef.current;
       const wordElem = activeWordRef.current;
 
-      const containerTop = container.offsetTop;
-      const wordTop = wordElem.offsetTop;
-      const relativeTop = wordTop - containerTop;
+      const containerRect = container.getBoundingClientRect();
+      const wordRect = wordElem.getBoundingClientRect();
+      const relativeTop = wordRect.top - containerRect.top;
 
       // Smooth scroll if word moves beyond the top 2 lines
-      if (relativeTop > 60) {
+      if (relativeTop > 44) {
         container.scrollTo({
-          top: relativeTop - 30,
+          top: container.scrollTop + (relativeTop - 18),
           behavior: 'smooth',
         });
-      } else if (relativeTop < 20) {
+      } else if (currentWordIndex === 0) {
         container.scrollTo({
           top: 0,
           behavior: 'smooth',
@@ -192,40 +192,47 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
         style={{
           width: isPreview ? `${settings.width}px` : '100%',
           maxWidth: isPreview ? '95vw' : '100%',
-          height: isPreview ? '175px' : '100%',
+          height: isPreview ? '150px' : '100%',
           backgroundColor: '#ffffff',
-          borderBottomLeftRadius: '22px',
-          borderBottomRightRadius: '22px',
+          borderBottomLeftRadius: '24px',
+          borderBottomRightRadius: '24px',
           borderTopLeftRadius: '0px',
           borderTopRightRadius: '0px',
-          border: '1px solid #d4d4d8',
+          border: '1px solid #e4e4e7',
           borderTop: 'none',
-          padding: '8px 22px 10px 22px',
+          boxShadow: '0 8px 30px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.03)',
+          padding: '14px 22px 28px 22px',
         }}
       >
-        {/* Top Action Icons Row with Blurred Background on Hover */}
+        {/* Top Action Icons Row with Blurred White Linear Gradient on Hover */}
         <div
-          className={`flex items-center justify-between pb-1 transition-opacity duration-200 ${
-            isHovered || showSettingsPopover ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          className={`absolute top-0 left-0 right-0 h-10 px-3 flex items-center justify-between z-30 transition-all duration-200 ${
+            isHovered || showSettingsPopover
+              ? 'opacity-100 pointer-events-auto'
+              : 'opacity-0 pointer-events-none'
           }`}
-          style={{ minHeight: '26px' }}
+          style={{
+            background: 'linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(255, 255, 255, 0.88) 60%, rgba(255, 255, 255, 0) 100%)',
+            backdropFilter: 'blur(8px)',
+            WebkitBackdropFilter: 'blur(8px)',
+          }}
         >
           {/* Left: Close icon */}
           <button
             onClick={onExit}
-            className="p-1 rounded-full text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
+            className="p-1 rounded-full text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100/90 active:scale-95 transition-all cursor-pointer"
             title="Return to script editor (Escape)"
           >
             <X className="w-3.5 h-3.5 stroke-[2.2]" />
           </button>
 
           {/* Right Icons: Camera, Mic, Settings */}
-          <div className="flex items-center space-x-2.5">
+          <div className="flex items-center space-x-1.5">
             <button
               onClick={() => setIsCameraActive(!isCameraActive)}
-              className={`p-1 rounded-full transition-colors cursor-pointer ${
+              className={`p-1 rounded-full transition-all cursor-pointer ${
                 isCameraActive
-                  ? 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100'
+                  ? 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100/90'
                   : 'text-zinc-300 line-through'
               }`}
               title="Camera status"
@@ -235,9 +242,9 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
 
             <button
               onClick={() => setIsMicActive(!isMicActive)}
-              className={`p-1 rounded-full transition-colors cursor-pointer ${
+              className={`p-1 rounded-full transition-all cursor-pointer ${
                 isMicActive
-                  ? 'text-blue-600 hover:bg-blue-50'
+                  ? 'text-blue-600 bg-blue-50/90 hover:bg-blue-100/90'
                   : 'text-zinc-300 line-through'
               }`}
               title="Microphone speech detection active"
@@ -248,21 +255,24 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
             <div className="relative">
               <button
                 onClick={() => setShowSettingsPopover(!showSettingsPopover)}
-                className={`p-1 rounded-full transition-colors cursor-pointer ${
+                className={`p-1 rounded-full transition-all cursor-pointer ${
                   showSettingsPopover
-                    ? 'text-blue-600 bg-blue-50'
-                    : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100'
+                    ? 'text-blue-600 bg-blue-50/90'
+                    : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100/90'
                 }`}
-                title="Settings & Appearance"
+                title="Settings & Quick Tuning"
               >
                 <Settings className="w-3.5 h-3.5 stroke-[1.9]" />
               </button>
 
               {/* Quick Settings Dropdown Popover */}
               {showSettingsPopover && (
-                <div className="absolute right-0 top-7 w-60 rounded-2xl p-3.5 shadow-xl z-50 border border-zinc-200 text-xs space-y-3 bg-white text-zinc-800 pointer-events-auto">
-                  <div className="flex items-center justify-between border-b pb-2 border-zinc-100">
-                    <span className="font-semibold text-[11px] tracking-wide uppercase text-zinc-400">
+                <div
+                  className="absolute right-0 top-8 w-56 rounded-xl p-3 shadow-xl z-50 border border-zinc-200 text-xs space-y-2.5 bg-white text-zinc-800 pointer-events-auto"
+                  style={{ boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.15)' }}
+                >
+                  <div className="flex items-center justify-between border-b pb-1.5 border-zinc-100">
+                    <span className="font-semibold text-[10px] tracking-wider uppercase text-zinc-400">
                       Quick Tuning
                     </span>
                   </div>
@@ -270,10 +280,10 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
                   {/* Speed */}
                   <div>
                     <div className="flex justify-between mb-1">
-                      <span className="text-zinc-500">Speed</span>
-                      <span className="font-mono font-semibold">{settings.speed} WPM</span>
+                      <span className="text-zinc-500 text-[11px]">Speed</span>
+                      <span className="font-mono font-semibold text-[11px]">{settings.speed} WPM</span>
                     </div>
-                    <div className="flex items-center space-x-2">
+                    <div className="flex items-center space-x-1.5">
                       <button
                         onClick={() => onUpdateSettings?.({ speed: Math.max(settings.speed - 10, 70) })}
                         className="p-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 cursor-pointer"
@@ -287,7 +297,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
                         step="5"
                         value={settings.speed}
                         onChange={(e) => onUpdateSettings?.({ speed: Number(e.target.value) })}
-                        className="w-full accent-blue-600"
+                        className="w-full accent-blue-600 h-1"
                       />
                       <button
                         onClick={() => onUpdateSettings?.({ speed: Math.min(settings.speed + 10, 240) })}
@@ -301,17 +311,17 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
                   {/* Font Size */}
                   <div>
                     <div className="flex justify-between mb-1">
-                      <span className="text-zinc-500">Text Size</span>
-                      <span className="font-mono font-semibold">{settings.fontSize}px</span>
+                      <span className="text-zinc-500 text-[11px]">Text Size</span>
+                      <span className="font-mono font-semibold text-[11px]">{settings.fontSize}px</span>
                     </div>
                     <input
                       type="range"
                       min="16"
-                      max="32"
+                      max="28"
                       step="1"
                       value={settings.fontSize}
                       onChange={(e) => onUpdateSettings?.({ fontSize: Number(e.target.value) })}
-                      className="w-full accent-blue-600"
+                      className="w-full accent-blue-600 h-1"
                     />
                   </div>
                 </div>
@@ -320,13 +330,13 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
           </div>
         </div>
 
-        {/* Text Presentation Reading Area (Constrained maxHeight for reliable auto-scrolling) */}
+        {/* Text Presentation Reading Area (Constrained height for reliable auto-scrolling) */}
         <div
           ref={containerRef}
           onClick={() => setIsPlaying(!isPlaying)}
-          className="cursor-pointer overflow-hidden transition-all duration-150 flex-1 my-0.5"
+          className="cursor-pointer overflow-hidden transition-all duration-150 flex-1 my-auto"
           style={{
-            maxHeight: '92px',
+            maxHeight: '84px',
             lineHeight: settings.lineHeight,
             fontSize: `${settings.fontSize}px`,
             letterSpacing: '-0.015em',
@@ -356,14 +366,23 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
           </div>
         </div>
 
-        {/* Bottom Audio Waveform & Status Indicator Pill */}
-        <div className="flex items-center justify-center pt-1 shrink-0">
+        {/* Bottom Blurred White Gradient with Status / Waveform Pill */}
+        <div
+          className="absolute bottom-0 left-0 right-0 h-9 flex items-center justify-center z-20 pointer-events-none"
+          style={{
+            background: 'linear-gradient(0deg, rgba(255, 255, 255, 0.98) 0%, rgba(255, 255, 255, 0.88) 60%, rgba(255, 255, 255, 0) 100%)',
+            backdropFilter: 'blur(8px)',
+            WebkitBackdropFilter: 'blur(8px)',
+            borderBottomLeftRadius: '23px',
+            borderBottomRightRadius: '23px',
+          }}
+        >
           <div
             onClick={() => setIsPlaying(!isPlaying)}
-            className="cursor-pointer inline-flex items-center space-x-2 py-0.5 px-3 rounded-full transition-colors hover:bg-zinc-100/90"
+            className="pointer-events-auto cursor-pointer inline-flex items-center space-x-2 py-0.5 px-3 rounded-full transition-colors hover:bg-zinc-100/90 active:scale-95"
           >
             {/* Blue animated waveform bars */}
-            <div className="flex items-center space-x-[2.5px] h-4">
+            <div className="flex items-center space-x-[2.5px] h-3.5">
               <span
                 className={`w-[2.5px] bg-blue-600 rounded-full ${
                   isPlaying ? 'pulse-bar-1' : 'h-[4px]'
@@ -393,7 +412,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
 
             {/* Status Text (e.g. "Paused • Press Space") */}
             <span className="text-[12px] font-medium tracking-tight text-zinc-600">
-              {isPlaying ? 'Pausing with you' : 'Paused \u2022 Press Space'}
+              {isPlaying ? 'Pausing with you' : 'Paused • Press Space'}
             </span>
           </div>
         </div>

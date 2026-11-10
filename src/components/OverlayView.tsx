@@ -13,7 +13,13 @@ export const OverlayView: React.FC = () => {
       const savedScript = localStorage.getItem('notch_prompter_script');
       const savedSettings = localStorage.getItem('notch_prompter_settings');
       if (savedScript) setScript(savedScript);
-      if (savedSettings) setSettings(JSON.parse(savedSettings));
+      if (savedSettings) {
+        const parsed = JSON.parse(savedSettings);
+        if (parsed.width && (parsed.width > 460 || parsed.width < 320)) {
+          parsed.width = 420;
+        }
+        setSettings({ ...DEFAULT_SETTINGS, ...parsed });
+      }
     } catch (e) {
       console.warn('Could not read cached script/settings:', e);
     }

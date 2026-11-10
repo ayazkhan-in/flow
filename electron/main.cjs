@@ -6,18 +6,18 @@ const fs = require('fs');
 let mainWindow = null;
 let overlayWindow = null;
 let currentSettings = {
-  speed: 140,
+  speed: 130,
   fontSize: 20,
-  lineHeight: 1.5,
+  lineHeight: 1.45,
   letterSpacing: 0,
-  opacity: 92,
-  width: 520,
-  topOffset: 10,
+  opacity: 96,
+  width: 420,
+  topOffset: 0,
   displayId: -1,
   captureExclusion: true,
   highlightActiveLine: true,
   showTimeRemaining: true,
-  notchGlow: true,
+  notchGlow: false,
 };
 let currentScript = '';
 let isOverlayActive = false;
@@ -157,8 +157,8 @@ function createMainWindow() {
 
 function createOverlayWindow() {
   const display = getSelectedDisplay(currentSettings.displayId);
-  const width = Math.min(Math.max(currentSettings.width || 640, 480), display.bounds.width);
-  const height = 175;
+  const width = Math.min(Math.max(currentSettings.width || 420, 320), display.bounds.width);
+  const height = 150;
   const x = Math.round(display.bounds.x + (display.bounds.width - width) / 2);
   const y = Math.round(display.bounds.y);
 
@@ -336,8 +336,8 @@ ipcMain.handle('start-prompter', (_event, payload) => {
 
   // Position overlay on selected display
   const display = getSelectedDisplay(currentSettings.displayId);
-  const width = Math.min(Math.max(currentSettings.width || 640, 480), display.bounds.width);
-  const height = 175;
+  const width = Math.min(Math.max(currentSettings.width || 420, 320), display.bounds.width);
+  const height = 150;
   const x = Math.round(display.bounds.x + (display.bounds.width - width) / 2);
   const y = Math.round(display.bounds.y);
 
@@ -379,8 +379,8 @@ ipcMain.handle('update-settings', (_event, newSettings) => {
   // If overlay is active, adjust its bounds or properties
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     const display = getSelectedDisplay(currentSettings.displayId);
-    const width = Math.min(Math.max(currentSettings.width || 640, 480), display.bounds.width);
-    const height = 175;
+    const width = Math.min(Math.max(currentSettings.width || 420, 320), display.bounds.width);
+    const height = 150;
     const x = Math.round(display.bounds.x + (display.bounds.width - width) / 2);
     const y = Math.round(display.bounds.y);
 

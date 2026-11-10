@@ -320,8 +320,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   </div>
                   <input
                     type="range"
-                    min="520"
-                    max="720"
+                    min="320"
+                    max="540"
                     step="10"
                     value={settings.width}
                     onChange={(e) => updateSetting('width', Number(e.target.value))}

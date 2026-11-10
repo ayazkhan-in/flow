@@ -22,7 +22,14 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<PrompterSettings>(() => {
     try {
       const saved = localStorage.getItem('notch_prompter_settings');
-      return saved ? { ...DEFAULT_SETTINGS, ...JSON.parse(saved) } : DEFAULT_SETTINGS;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.width && (parsed.width > 460 || parsed.width < 320)) {
+          parsed.width = 420;
+        }
+        return { ...DEFAULT_SETTINGS, ...parsed };
+      }
+      return DEFAULT_SETTINGS;
     } catch {
       return DEFAULT_SETTINGS;
     }

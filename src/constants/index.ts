@@ -6,7 +6,7 @@ export const DEFAULT_SETTINGS: PrompterSettings = {
   lineHeight: 1.45,
   letterSpacing: 0,
   opacity: 96, // percentage
-  width: 660, // px
+  width: 420, // px - compact sleek dynamic island
   topOffset: 0, // Docked directly to screen top edge
   displayId: -1, // default primary display
   captureExclusion: true, // Windows SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE
