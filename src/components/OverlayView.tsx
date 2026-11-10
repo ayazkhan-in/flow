@@ -69,8 +69,8 @@ export const OverlayView: React.FC = () => {
   };
 
   return (
-    <div className="w-screen h-screen flex flex-col items-center justify-start bg-transparent overflow-hidden drag-region">
-      <div className="no-drag w-full flex justify-center">
+    <div className="w-full h-full flex flex-col items-center justify-start bg-transparent overflow-hidden drag-region">
+      <div className="no-drag w-full h-full flex justify-center">
         <DynamicIslandPrompter
           script={script}
           settings={settings}

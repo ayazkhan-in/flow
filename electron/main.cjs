@@ -157,10 +157,10 @@ function createMainWindow() {
 
 function createOverlayWindow() {
   const display = getSelectedDisplay(currentSettings.displayId);
-  const width = Math.min(Math.max(currentSettings.width || 660, 480), display.bounds.width - 40);
-  const height = 220;
+  const width = Math.min(Math.max(currentSettings.width || 640, 480), display.bounds.width);
+  const height = 175;
   const x = Math.round(display.bounds.x + (display.bounds.width - width) / 2);
-  const y = Math.round(display.bounds.y + (currentSettings.topOffset !== undefined ? currentSettings.topOffset : 0));
+  const y = Math.round(display.bounds.y);
 
   overlayWindow = new BrowserWindow({
     width,
@@ -349,10 +349,10 @@ ipcMain.handle('start-prompter', (_event, payload) => {
 
   // Position overlay on selected display
   const display = getSelectedDisplay(currentSettings.displayId);
-  const width = Math.min(Math.max(currentSettings.width || 660, 480), display.bounds.width - 40);
-  const height = 220;
+  const width = Math.min(Math.max(currentSettings.width || 640, 480), display.bounds.width);
+  const height = 175;
   const x = Math.round(display.bounds.x + (display.bounds.width - width) / 2);
-  const y = Math.round(display.bounds.y + (currentSettings.topOffset !== undefined ? currentSettings.topOffset : 0));
+  const y = Math.round(display.bounds.y);
 
   overlayWindow.setBounds({ x, y, width, height });
   overlayWindow.setAlwaysOnTop(true, 'screen-saver', 1);
@@ -392,10 +392,10 @@ ipcMain.handle('update-settings', (_event, newSettings) => {
   // If overlay is active, adjust its bounds or properties
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     const display = getSelectedDisplay(currentSettings.displayId);
-    const width = Math.min(Math.max(currentSettings.width || 660, 480), display.bounds.width - 40);
-    const height = 220;
+    const width = Math.min(Math.max(currentSettings.width || 640, 480), display.bounds.width);
+    const height = 175;
     const x = Math.round(display.bounds.x + (display.bounds.width - width) / 2);
-    const y = Math.round(display.bounds.y + (currentSettings.topOffset !== undefined ? currentSettings.topOffset : 0));
+    const y = Math.round(display.bounds.y);
 
     overlayWindow.setBounds({ x, y, width, height });
     overlayWindow.webContents.send('prompter-settings-update', currentSettings);

@@ -1,11 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Home,
   PenLine,
-  Calendar,
-  Video,
   Settings,
-  Sparkles,
   Play,
   RotateCcw,
   ShieldCheck,
@@ -16,9 +12,10 @@ import {
   ChevronRight,
   Monitor,
   Eye,
-  FileText,
-  CheckCircle2,
-  ExternalLink,
+  Type,
+  Plus,
+  Minus,
+  Sparkles,
 } from 'lucide-react';
 import { PrompterSettings, DisplayInfo, CaptureStatus } from '../types';
 import { SAMPLE_SCRIPTS } from '../constants';
@@ -40,7 +37,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   setSettings,
   onStartPrompter,
 }) => {
-  const [activeNav, setActiveNav] = useState<'writer' | 'home' | 'recap' | 'recordings' | 'settings'>('writer');
+  const [activeNav, setActiveNav] = useState<'script' | 'settings'>('script');
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [captureStatus, setCaptureStatus] = useState<CaptureStatus>({
@@ -48,14 +45,6 @@ export const EditorView: React.FC<EditorViewProps> = ({
     active: true,
     message: 'Windows SetWindowDisplayAffinity ready',
   });
-
-  // Source notes in Left Card
-  const [sourceNotes, setSourceNotes] = useState<{ label: string; value: string }[]>([
-    { label: 'Revenue', value: '+14%' },
-    { label: 'Activation', value: '68%' },
-    { label: 'Churn', value: '3.1%' },
-  ]);
-  const [selectedMeetingTitle, setSelectedMeetingTitle] = useState('Q2 team review');
 
   useEffect(() => {
     if (window.electronAPI) {
@@ -88,188 +77,108 @@ export const EditorView: React.FC<EditorViewProps> = ({
     }
   };
 
-  const handleGenerateScript = () => {
-    // Generate natural speech from source notes
-    const generated = `Quick Q2 update: revenue is up ${sourceNotes[0]?.value || '14%'}, activation reached ${
-      sourceNotes[1]?.value || '68%'
-    }, and churn is down to ${
-      sourceNotes[2]?.value || '3.1%'
-    }. We're still two points below our activation target. This quarter, we're focusing on onboarding so new teams see value.`;
-    setScript(generated);
-  };
-
   const loadSample = (index: number) => {
-    const s = SAMPLE_SCRIPTS[index];
-    setScript(s.text);
-    if (index === 0) {
-      setSelectedMeetingTitle('Q2 team review');
-      setSourceNotes([
-        { label: 'Revenue', value: '+14%' },
-        { label: 'Activation', value: '68%' },
-        { label: 'Churn', value: '3.1%' },
-      ]);
-    } else if (index === 1) {
-      setSelectedMeetingTitle('Product Keynote Demo');
-      setSourceNotes([
-        { label: 'Eye Contact', value: '100% Direct' },
-        { label: 'Positioning', value: 'Top Notch' },
-        { label: 'Screen Privacy', value: 'Active' },
-      ]);
-    } else {
-      setSelectedMeetingTitle('Creator Video Hook');
-      setSourceNotes([
-        { label: 'Hook Duration', value: '30s' },
-        { label: 'Viewing Angle', value: '< 3 degrees' },
-        { label: 'Retention', value: '+85%' },
-      ]);
-    }
+    setScript(SAMPLE_SCRIPTS[index].text);
   };
 
   return (
     <div className="flex h-screen w-screen bg-[#f5f4ef] text-[#19191d] overflow-hidden select-none font-sans">
-      {/* Left Sidebar */}
-      <aside className="w-56 flex flex-col justify-between p-5 border-r border-[#e8e6df] bg-[#f5f4ef] drag-region">
-        <div className="space-y-6 no-drag">
-          {/* Mac-style traffic lights & Notch Brand */}
+      {/* Clean Left Sidebar */}
+      <aside className="w-64 flex flex-col justify-between p-6 border-r border-[#e8e6df] bg-[#f5f4ef] drag-region shrink-0">
+        <div className="space-y-7 no-drag">
+          {/* Logo & Brand (No Mac dots!) */}
           <div className="flex items-center space-x-3 pt-1">
-            {/* Soft decorative dots */}
-            <div className="flex items-center space-x-1.5">
-              <span className="w-3 h-3 rounded-full bg-[#ff5f57] border border-[#e0443e]/40 shadow-xs" />
-              <span className="w-3 h-3 rounded-full bg-[#febc2e] border border-[#d89e24]/40 shadow-xs" />
-              <span className="w-3 h-3 rounded-full bg-[#28c840] border border-[#1aab29]/40 shadow-xs" />
-            </div>
-
-            {/* Notch Logo */}
-            <div className="flex items-center space-x-2 pl-2">
-              <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-[#3b82f6] to-[#60a5fa] p-[2px] shadow-sm flex items-center justify-center">
-                <div className="w-full h-full bg-[#f5f4ef] rounded-full flex items-center justify-center">
-                  <div className="w-2.5 h-2.5 bg-[#3b82f6] rounded-full" />
-                </div>
+            <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-[#2563eb] to-[#60a5fa] p-[2.5px] shadow-sm flex items-center justify-center">
+              <div className="w-full h-full bg-[#f5f4ef] rounded-full flex items-center justify-center">
+                <div className="w-3.5 h-3.5 bg-[#2563eb] rounded-full" />
               </div>
-              <span className="font-bold text-lg text-[#19191d] tracking-tight">Notch</span>
+            </div>
+            <div>
+              <span className="font-bold text-xl text-[#19191d] tracking-tight block">Notch</span>
+              <span className="text-[11px] text-[#787774] font-medium tracking-wide">
+                Teleprompter
+              </span>
             </div>
           </div>
 
-          {/* Navigation Items */}
-          <nav className="space-y-1 pt-2">
+          {/* Clean Navigation */}
+          <nav className="space-y-1.5 pt-2">
             <button
-              onClick={() => setActiveNav('home')}
-              className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                activeNav === 'home'
-                  ? 'bg-[#eae8e0] text-[#19191d] shadow-2xs'
-                  : 'text-[#646360] hover:text-[#19191d] hover:bg-[#edece6]'
-              }`}
-            >
-              <Home className="w-4 h-4 stroke-[1.9]" />
-              <span>Home</span>
-            </button>
-
-            <button
-              onClick={() => setActiveNav('writer')}
-              className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                activeNav === 'writer'
-                  ? 'bg-[#eae8e0] text-[#19191d] shadow-2xs font-semibold'
+              onClick={() => setActiveNav('script')}
+              className={`w-full flex items-center space-x-3 px-4 py-2.5 rounded-xl text-sm font-medium transition-all ${
+                activeNav === 'script'
+                  ? 'bg-[#eae8e0] text-[#19191d] font-semibold shadow-2xs'
                   : 'text-[#646360] hover:text-[#19191d] hover:bg-[#edece6]'
               }`}
             >
               <PenLine className="w-4 h-4 stroke-[2]" />
-              <span>Writer</span>
+              <span>Script</span>
             </button>
 
             <button
-              onClick={() => setActiveNav('recap')}
-              className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                activeNav === 'recap'
-                  ? 'bg-[#eae8e0] text-[#19191d] shadow-2xs'
+              onClick={() => setActiveNav('settings')}
+              className={`w-full flex items-center space-x-3 px-4 py-2.5 rounded-xl text-sm font-medium transition-all ${
+                activeNav === 'settings'
+                  ? 'bg-[#eae8e0] text-[#19191d] font-semibold shadow-2xs'
                   : 'text-[#646360] hover:text-[#19191d] hover:bg-[#edece6]'
               }`}
             >
-              <Calendar className="w-4 h-4 stroke-[1.9]" />
-              <span>Recap</span>
-            </button>
-
-            <button
-              onClick={() => setActiveNav('recordings')}
-              className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                activeNav === 'recordings'
-                  ? 'bg-[#eae8e0] text-[#19191d] shadow-2xs'
-                  : 'text-[#646360] hover:text-[#19191d] hover:bg-[#edece6]'
-              }`}
-            >
-              <Video className="w-4 h-4 stroke-[1.9]" />
-              <span>Recordings</span>
+              <Settings className="w-4 h-4 stroke-[1.9]" />
+              <span>Settings</span>
             </button>
           </nav>
         </div>
 
-        {/* Bottom Sidebar: Settings */}
-        <div className="no-drag pt-4 border-t border-[#e8e6df]/80">
-          <button
-            onClick={() => setActiveNav('settings')}
-            className={`w-full flex items-center space-x-3 px-3.5 py-2 rounded-xl text-sm font-medium transition-all ${
-              activeNav === 'settings'
-                ? 'bg-[#eae8e0] text-[#19191d]'
-                : 'text-[#646360] hover:text-[#19191d] hover:bg-[#edece6]'
-            }`}
-          >
-            <Settings className="w-4 h-4 stroke-[1.9]" />
-            <span>Settings</span>
-          </button>
+        {/* Sidebar Bottom: Screen Capture Privacy Card */}
+        <div className="no-drag pt-4 border-t border-[#e8e6df]">
+          <div className="p-3.5 rounded-xl bg-white border border-[#e8e6df] shadow-2xs space-y-1.5">
+            <div className="flex items-center space-x-2 text-xs font-semibold text-emerald-800">
+              <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              <span>Capture Protection</span>
+            </div>
+            <p className="text-[11px] text-[#787774] leading-normal">
+              Notch stays hidden from screen shares, OBS & Zoom via native Windows display affinity.
+            </p>
+          </div>
         </div>
       </aside>
 
-      {/* Main Studio Content Canvas */}
-      <main className="flex-1 flex flex-col p-8 overflow-y-auto">
-        {/* Top Header Row in Canvas */}
-        <div className="flex items-center justify-between pb-6">
+      {/* Main Studio Canvas */}
+      <main className="flex-1 flex flex-col px-10 py-8 overflow-y-auto min-w-0">
+        {/* Top Header Row with Proper Spacing */}
+        <header className="flex items-center justify-between pb-6 mb-2 border-b border-[#e8e6df] shrink-0">
           <div>
-            <h1 className="text-3xl font-bold text-[#19191d] tracking-tight">
-              {activeNav === 'writer'
-                ? 'Writer'
-                : activeNav === 'home'
-                ? 'Welcome Back'
-                : activeNav === 'recap'
-                ? 'Meeting Recaps'
-                : activeNav === 'recordings'
-                ? 'Privacy & Recordings'
-                : 'Settings'}
+            <h1 className="text-2xl font-bold text-[#19191d] tracking-tight">
+              {activeNav === 'script' ? 'Script' : 'Settings'}
             </h1>
+            <p className="text-xs text-[#787774] mt-0.5">
+              {activeNav === 'script'
+                ? 'Write or paste your script to scroll right under your camera'
+                : 'Configure scrolling speed, dimensions, and display settings'}
+            </p>
           </div>
 
-          {/* Right Header Badges & Start Button */}
+          {/* Action Toolbar on the Right */}
           <div className="flex items-center space-x-3">
-            {/* Screen Capture Privacy Pill */}
-            <div
-              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
-                settings.captureExclusion
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
-                  : 'bg-zinc-100 text-zinc-500 border-zinc-200'
-              }`}
-              title="Windows native WDA_EXCLUDEFROMCAPTURE active: Screen recordings will not see the teleprompter overlay"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Capture Protected</span>
-            </div>
-
-            {/* Reading Duration Stats Pill */}
-            <div className="flex items-center space-x-2 bg-white border border-[#e8e6df] px-3.5 py-1.5 rounded-full text-xs text-[#646360] shadow-2xs">
-              <span>{words} words</span>
+            {/* Reading Stats Pill */}
+            <div className="flex items-center space-x-2.5 bg-white border border-[#e8e6df] px-4 py-2 rounded-full text-xs text-[#646360] shadow-2xs">
+              <span className="font-medium text-[#19191d]">{words} words</span>
               <span>•</span>
               <span className="font-medium text-[#19191d]">~{formatTime(estimatedSeconds)}</span>
               <span>•</span>
               <span className="font-semibold text-blue-600">{settings.speed} WPM</span>
             </div>
 
-            {/* Live Preview Button */}
+            {/* Preview Floating Notch Button */}
             <button
               onClick={() => setShowPreviewModal(true)}
-              className="flex items-center space-x-1.5 px-3.5 py-1.5 rounded-xl border border-[#e8e6df] bg-white hover:bg-zinc-50 text-xs font-medium text-[#19191d] shadow-2xs transition-colors"
+              className="flex items-center space-x-1.5 px-4 py-2 rounded-xl border border-[#e8e6df] bg-white hover:bg-zinc-50 text-xs font-semibold text-[#19191d] shadow-2xs transition-colors"
             >
-              <Eye className="w-3.5 h-3.5 text-zinc-500" />
+              <Eye className="w-4 h-4 text-[#787774]" />
               <span>Preview Notch</span>
             </button>
 
-            {/* Primary Action Button: Launch Prompter */}
+            {/* Primary Start Prompter Button */}
             <button
               onClick={onStartPrompter}
               className="flex items-center space-x-2 px-5 py-2.5 bg-[#1e70eb] hover:bg-[#1760cb] text-white rounded-xl text-xs font-semibold shadow-xs transition-all active:scale-98"
@@ -278,130 +187,115 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <span>Start Teleprompter</span>
             </button>
           </div>
-        </div>
+        </header>
 
-        {/* View 1: Writer Studio (Matches Image 2 exactly) */}
-        {activeNav === 'writer' && (
-          <div className="grid grid-cols-2 gap-6 flex-1 items-stretch">
-            {/* Left Card: Source text */}
-            <div className="studio-card p-6 flex flex-col justify-between">
-              <div>
-                {/* Card Title */}
-                <div className="flex items-center justify-between pb-5 border-b border-[#f0eee6]">
-                  <div className="flex items-center space-x-2 text-sm font-semibold text-[#19191d]">
-                    <Calendar className="w-4 h-4 text-blue-600" />
-                    <span>Source text</span>
-                  </div>
-                  <span className="text-[11px] font-mono text-[#8c8a85] bg-[#f5f4ef] px-2 py-0.5 rounded-md">
-                    .txt
-                  </span>
-                </div>
-
-                {/* Meeting Context Card (Matches Google Calendar chip in Image 2) */}
-                <div className="mt-5 p-3.5 bg-white border border-[#e8e6df] rounded-2xl shadow-2xs flex items-center justify-between">
-                  <div className="flex items-center space-x-3">
-                    <div className="w-8 h-8 rounded-lg bg-white border border-[#e8e6df] flex items-center justify-center shadow-xs">
-                      <span className="text-[11px] font-bold text-blue-600">31</span>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-[#8c8a85]">From Google Calendar</div>
-                      <div className="text-xs font-bold text-[#19191d]">{selectedMeetingTitle}</div>
-                    </div>
-                  </div>
-                  {/* Google Meet icon indicator */}
-                  <div className="w-6 h-6 flex items-center justify-center">
-                    <Video className="w-4 h-4 text-emerald-600" />
-                  </div>
-                </div>
-
-                {/* Notes Section (Q2 Notes list) */}
-                <div className="mt-6">
-                  <div className="text-base font-bold text-[#19191d] mb-4">
-                    {selectedMeetingTitle.split(' ')[0]} notes
-                  </div>
-
-                  <div className="space-y-3.5 text-sm">
-                    {sourceNotes.map((note, idx) => (
-                      <div key={idx} className="flex items-center justify-between py-1 text-[#646360]">
-                        <span className="font-normal">{note.label}</span>
-                        <span className="font-semibold text-[#19191d] font-mono">{note.value}</span>
-                      </div>
+        {/* View 1: Unified Clean Script Editor */}
+        {activeNav === 'script' && (
+          <div className="flex-1 flex flex-col pt-2 min-h-0">
+            {/* Main Script Card */}
+            <div className="studio-card p-6 flex-1 flex flex-col justify-between min-h-0">
+              <div className="flex-1 flex flex-col min-h-0">
+                {/* Clean Card Toolbar */}
+                <div className="flex items-center justify-between pb-4 border-b border-[#f0eee6] shrink-0 text-xs">
+                  {/* Presets */}
+                  <div className="flex items-center space-x-2">
+                    <span className="text-[#787774] font-medium">Presets:</span>
+                    {SAMPLE_SCRIPTS.map((sample, idx) => (
+                      <button
+                        key={idx}
+                        onClick={() => loadSample(idx)}
+                        className={`px-3 py-1 rounded-lg font-medium transition-colors ${
+                          script === sample.text
+                            ? 'bg-[#19191d] text-white'
+                            : 'bg-[#f5f4ef] hover:bg-[#eae8e0] text-[#19191d]'
+                        }`}
+                      >
+                        {sample.title}
+                      </button>
                     ))}
                   </div>
 
-                  {/* Preset Pills to quickly load different meeting notes */}
-                  <div className="mt-8 pt-4 border-t border-[#f0eee6]">
-                    <span className="text-[11px] font-medium text-[#8c8a85] uppercase tracking-wider block mb-2">
-                      Load Presets:
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {SAMPLE_SCRIPTS.map((s, idx) => (
-                        <button
-                          key={idx}
-                          onClick={() => loadSample(idx)}
-                          className="px-2.5 py-1 text-xs rounded-lg bg-[#f5f4ef] hover:bg-[#eae8e0] text-[#19191d] font-medium transition-colors"
-                        >
-                          {s.title.split(' ')[0]}
-                        </button>
-                      ))}
+                  {/* Right Tools: Font Size & Clear */}
+                  <div className="flex items-center space-x-4">
+                    <div className="flex items-center space-x-1.5 bg-[#f5f4ef] px-2.5 py-1 rounded-lg text-xs">
+                      <span className="text-[#787774]">Size</span>
+                      <button
+                        onClick={() => handleSettingChange('fontSize', Math.max(settings.fontSize - 1, 16))}
+                        className="px-1 text-[#19191d] font-bold hover:text-blue-600"
+                        title="Decrease font size"
+                      >
+                        A-
+                      </button>
+                      <span className="font-mono font-semibold text-[#19191d]">{settings.fontSize}px</span>
+                      <button
+                        onClick={() => handleSettingChange('fontSize', Math.min(settings.fontSize + 1, 28))}
+                        className="px-1 text-[#19191d] font-bold hover:text-blue-600"
+                        title="Increase font size"
+                      >
+                        A+
+                      </button>
                     </div>
+
+                    <button
+                      onClick={() => setScript('')}
+                      className="flex items-center space-x-1 text-[#787774] hover:text-red-600 transition-colors py-1"
+                      title="Clear script"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Clear</span>
+                    </button>
                   </div>
                 </div>
-              </div>
 
-              {/* Bottom Action in Left Card: Generate Script (Matches blue button in Image 2) */}
-              <div className="pt-6">
-                <button
-                  onClick={handleGenerateScript}
-                  className="w-full py-3 bg-[#1e70eb] hover:bg-[#1760cb] text-white rounded-xl text-sm font-semibold shadow-xs flex items-center justify-center space-x-2 transition-all active:scale-98"
-                >
-                  <Sparkles className="w-4 h-4 fill-white" />
-                  <span>Generate Script</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Right Card: Generated script Editor (Matches Image 2) */}
-            <div className="studio-card p-6 flex flex-col justify-between">
-              <div className="flex-1 flex flex-col">
-                {/* Card Title */}
-                <div className="flex items-center justify-between pb-5 border-b border-[#f0eee6]">
-                  <div className="flex items-center space-x-2 text-sm font-semibold text-[#19191d]">
-                    <PenLine className="w-4 h-4 text-blue-600" />
-                    <span>Generated script</span>
-                  </div>
-                  <button
-                    onClick={() => setScript('')}
-                    className="text-[11px] text-[#8c8a85] hover:text-red-600 transition-colors p-1"
-                    title="Clear text"
-                  >
-                    Clear
-                  </button>
-                </div>
-
-                {/* Script Textarea Editor */}
-                <div className="flex-1 pt-5">
+                {/* Big Clean Script Textarea */}
+                <div className="flex-1 pt-4 pb-2 min-h-0">
                   <textarea
                     value={script}
                     onChange={(e) => setScript(e.target.value)}
-                    placeholder="Type or edit your speaking script here..."
-                    className="w-full h-full bg-transparent resize-none font-sans text-[17px] leading-[1.65] text-[#19191d] placeholder-[#a8a69e] focus:outline-none selection:bg-blue-100"
+                    placeholder="Type or paste your speaking script here...&#10;&#10;When you click Start Teleprompter, this window minimizes and the clean floating Dynamic Island appears right under your webcam."
+                    className="w-full h-full bg-transparent resize-none font-sans text-[18px] leading-[1.65] text-[#19191d] placeholder-[#a8a69e] focus:outline-none selection:bg-blue-100 pr-3"
                     spellCheck={false}
                   />
                 </div>
               </div>
 
-              {/* Bottom Card Launch Prompter CTA */}
-              <div className="pt-4 border-t border-[#f0eee6]">
+              {/* Bottom Card Footer: Speed Control & Big Launch CTA */}
+              <div className="pt-4 border-t border-[#f0eee6] flex items-center justify-between shrink-0">
+                {/* Speed Slider in Bottom Bar */}
+                <div className="flex items-center space-x-3">
+                  <span className="text-xs font-medium text-[#787774]">Speech Pace:</span>
+                  <button
+                    onClick={() => handleSettingChange('speed', Math.max(settings.speed - 5, 80))}
+                    className="p-1 rounded-md bg-[#f5f4ef] hover:bg-[#eae8e0] text-[#19191d]"
+                    title="Slow down (-5 WPM)"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-mono text-xs font-bold text-blue-600 min-w-16 text-center">
+                    {settings.speed} WPM
+                  </span>
+                  <button
+                    onClick={() => handleSettingChange('speed', Math.min(settings.speed + 5, 220))}
+                    className="p-1 rounded-md bg-[#f5f4ef] hover:bg-[#eae8e0] text-[#19191d]"
+                    title="Speed up (+5 WPM)"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-[11px] text-[#787774] pl-2 hidden md:inline">
+                    (Press Space while floating to pause/resume)
+                  </span>
+                </div>
+
+                {/* Primary Launch Button */}
                 <button
                   onClick={onStartPrompter}
-                  className="w-full py-3.5 bg-[#19191d] hover:bg-[#2b2b33] text-white rounded-xl text-sm font-semibold shadow-xs flex items-center justify-center space-x-2 transition-all active:scale-98"
+                  className="px-6 py-3 bg-[#19191d] hover:bg-[#2b2b33] text-white rounded-xl text-xs font-semibold shadow-xs flex items-center space-x-2 transition-all active:scale-98"
                 >
                   <Play className="w-4 h-4 fill-white" />
                   <span>Launch Teleprompter Notch</span>
-                  <span className="text-[11px] text-zinc-400 font-mono ml-1 px-1.5 py-0.5 bg-white/10 rounded">
+                  <kbd className="text-[10px] text-zinc-400 font-mono ml-1 px-1.5 py-0.5 bg-white/10 rounded">
                     Space
-                  </span>
+                  </kbd>
                 </button>
               </div>
             </div>
@@ -410,10 +304,12 @@ export const EditorView: React.FC<EditorViewProps> = ({
 
         {/* View 2: Settings View */}
         {activeNav === 'settings' && (
-          <div className="studio-card p-8 max-w-3xl space-y-7">
-            <h2 className="text-xl font-bold text-[#19191d]">Teleprompter Configuration</h2>
+          <div className="studio-card p-8 max-w-3xl space-y-7 mt-2">
+            <h2 className="text-lg font-bold text-[#19191d] pb-2 border-b border-[#f0eee6]">
+              Teleprompter Settings
+            </h2>
 
-            {/* Scrolling Speed */}
+            {/* Reading Speed Slider */}
             <div>
               <div className="flex justify-between mb-2">
                 <span className="text-sm font-medium text-[#19191d]">Reading Speed</span>
@@ -435,17 +331,17 @@ export const EditorView: React.FC<EditorViewProps> = ({
               </div>
             </div>
 
-            {/* Font Size & Width in Grid */}
+            {/* Font Size & Card Width */}
             <div className="grid grid-cols-2 gap-6 pt-2">
               <div>
                 <div className="flex justify-between mb-2">
-                  <span className="text-sm font-medium text-[#19191d]">Notch Text Size</span>
+                  <span className="text-sm font-medium text-[#19191d]">Text Size in Notch</span>
                   <span className="font-mono font-semibold text-[#19191d]">{settings.fontSize}px</span>
                 </div>
                 <input
                   type="range"
                   min="16"
-                  max="30"
+                  max="28"
                   step="1"
                   value={settings.fontSize}
                   onChange={(e) => handleSettingChange('fontSize', Number(e.target.value))}
@@ -470,7 +366,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
               </div>
             </div>
 
-            {/* Target Display Selection */}
+            {/* Monitor Selection */}
             <div className="pt-2">
               <label className="text-sm font-medium text-[#19191d] block mb-2">Target Monitor</label>
               <select
@@ -487,8 +383,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
               </select>
             </div>
 
-            {/* Windows Screen Capture Privacy */}
-            <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-200">
+            {/* Screen Capture Privacy (WDA_EXCLUDEFROMCAPTURE) */}
+            <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200">
               <div className="flex items-start justify-between">
                 <div className="flex items-center space-x-2.5">
                   <ShieldCheck className="w-5 h-5 text-emerald-600" />
@@ -509,57 +405,34 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 />
               </div>
               <p className="text-xs text-emerald-800/80 mt-2.5 leading-relaxed">
-                When enabled, the notch stays completely visible to you on your monitor, but Windows omits
-                it from OBS Studio, Microsoft Teams, Zoom screen shares, Discord, and screenshots.
+                When enabled, the notch stays completely visible to you on your physical display, but
+                Windows omits it from OBS Studio, Microsoft Teams, Zoom screen shares, and screenshots.
               </p>
             </div>
-          </div>
-        )}
 
-        {/* View 3: Recordings / Privacy View */}
-        {activeNav === 'recordings' && (
-          <div className="studio-card p-8 max-w-3xl space-y-6">
-            <h2 className="text-xl font-bold text-[#19191d]">Screen Recording & Privacy</h2>
-            <p className="text-sm text-[#646360] leading-relaxed">
-              Notch Prompter is built from the ground up for seamless remote presentations and video recordings.
-            </p>
-            <div className="p-5 rounded-2xl bg-white border border-[#e8e6df] space-y-3">
-              <div className="flex items-center space-x-2 text-sm font-bold text-emerald-800">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>Screen Capture Affinity Active</span>
-              </div>
-              <div className="text-xs text-[#646360] leading-relaxed">
-                Hardware overlay affinity is set to <code className="font-mono text-zinc-800">WDA_EXCLUDEFROMCAPTURE</code>. You can present your slides or share your entire screen without worrying about anyone seeing your script.
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* View 4: Recap / Home view */}
-        {(activeNav === 'home' || activeNav === 'recap') && (
-          <div className="studio-card p-8 max-w-3xl space-y-6">
-            <h2 className="text-xl font-bold text-[#19191d]">Teleprompter Sessions & Recaps</h2>
-            <p className="text-sm text-[#646360]">
-              Select a script from your library or jump straight to the Writer studio to prepare a new presentation.
-            </p>
-            <div className="grid grid-cols-2 gap-4">
-              {SAMPLE_SCRIPTS.map((s, idx) => (
-                <div
-                  key={idx}
-                  onClick={() => {
-                    loadSample(idx);
-                    setActiveNav('writer');
-                  }}
-                  className="p-4 rounded-xl border border-[#e8e6df] hover:border-blue-400 cursor-pointer transition-all hover:shadow-xs bg-white"
-                >
-                  <div className="font-bold text-sm text-[#19191d]">{s.title}</div>
-                  <div className="text-xs text-[#646360] mt-1 line-clamp-2">{s.description}</div>
-                  <div className="text-xs font-semibold text-blue-600 mt-3 flex items-center space-x-1">
-                    <span>Open in Writer</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </div>
+            {/* Keyboard Shortcuts Reference */}
+            <div className="pt-2 border-t border-[#f0eee6]">
+              <span className="text-xs font-bold text-[#787774] uppercase tracking-wider block mb-2.5">
+                Keyboard Shortcuts (While Teleprompter is Running)
+              </span>
+              <div className="grid grid-cols-2 gap-2.5 text-xs text-[#19191d]">
+                <div className="flex justify-between bg-[#f5f4ef] p-2 rounded-lg">
+                  <span className="text-[#787774]">Play / Pause</span>
+                  <kbd className="font-mono bg-white px-2 py-0.5 rounded shadow-2xs font-semibold">Space</kbd>
                 </div>
-              ))}
+                <div className="flex justify-between bg-[#f5f4ef] p-2 rounded-lg">
+                  <span className="text-[#787774]">Restart Script</span>
+                  <kbd className="font-mono bg-white px-2 py-0.5 rounded shadow-2xs font-semibold">R</kbd>
+                </div>
+                <div className="flex justify-between bg-[#f5f4ef] p-2 rounded-lg">
+                  <span className="text-[#787774]">Jump Backward / Forward</span>
+                  <kbd className="font-mono bg-white px-2 py-0.5 rounded shadow-2xs font-semibold">← / →</kbd>
+                </div>
+                <div className="flex justify-between bg-[#f5f4ef] p-2 rounded-lg">
+                  <span className="text-[#787774]">Close & Return to Editor</span>
+                  <kbd className="font-mono bg-white px-2 py-0.5 rounded shadow-2xs font-semibold">Esc</kbd>
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -580,7 +453,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
           <div className="mt-4 flex items-center space-x-2">
             <button
               onClick={() => setShowPreviewModal(false)}
-              className="text-xs text-white bg-black/70 hover:bg-black px-4 py-2 rounded-full border border-white/20 shadow-lg font-medium transition-colors"
+              className="text-xs text-white bg-black/80 hover:bg-black px-4 py-2 rounded-full border border-white/20 shadow-lg font-medium transition-colors"
             >
               Close Preview (Esc)
             </button>

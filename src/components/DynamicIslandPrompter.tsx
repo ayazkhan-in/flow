@@ -177,19 +177,19 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
   const opacityVal = (settings.opacity || 96) / 100;
 
   return (
-    <div className="relative flex flex-col items-center justify-start select-none">
+    <div className={`relative flex flex-col items-center justify-start select-none ${isPreview ? 'w-full' : 'w-full h-full'}`}>
       {/* The Dynamic Island Card */}
       <div
-        className={`relative transition-all duration-300 overflow-hidden ${
-          isDark ? 'notch-card-dark text-white' : 'notch-card-light text-zinc-900'
+        className={`relative transition-all duration-200 overflow-hidden ${
+          isPreview
+            ? 'rounded-2xl border border-zinc-200 shadow-md bg-white text-zinc-900 w-full'
+            : 'rounded-b-[24px] border border-t-0 border-zinc-300/90 shadow-xl bg-white text-zinc-900 w-full h-full'
         }`}
         style={{
           width: isPreview ? '100%' : `${settings.width}px`,
           maxWidth: `${settings.width}px`,
-          backgroundColor: isDark
-            ? `rgba(18, 18, 23, ${opacityVal})`
-            : `rgba(255, 255, 255, ${opacityVal})`,
-          padding: '12px 24px 14px 24px',
+          backgroundColor: '#ffffff',
+          padding: '8px 22px 10px 22px',
         }}
       >
         {/* Top Header Row (Close icon on left, Camera, Mic, Settings on right) */}
