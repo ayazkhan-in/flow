@@ -1,5 +1,10 @@
 @echo off
-title Notch Teleprompter
+title Notch
 cd /d "%~dp0"
 set ELECTRON_RUN_AS_NODE=
-start "" npm start
+if exist "%~dp0node_modules\.bin\electron.cmd" (
+    call "%~dp0node_modules\.bin\electron.cmd" .
+) else (
+    call npx electron .
+)
+if errorlevel 1 pause

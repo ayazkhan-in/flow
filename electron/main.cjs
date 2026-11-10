@@ -104,6 +104,7 @@ function getSelectedDisplay(displayId) {
 }
 
 function createMainWindow() {
+  console.log('[Window] Creating mainWindow...');
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 820,
@@ -111,13 +112,8 @@ function createMainWindow() {
     minHeight: 660,
     title: 'Notch',
     backgroundColor: '#f5f4ef',
-    show: false,
-    titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: '#f5f4ef',
-      symbolColor: '#19191d',
-      height: 38,
-    },
+    autoHideMenuBar: true,
+    show: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -125,16 +121,30 @@ function createMainWindow() {
     },
   });
 
+  mainWindow.webContents.on('did-finish-load', () => {
+    console.log('[Window] mainWindow loaded web content successfully!');
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_e, code, desc, url) => {
+    console.error('[Window] mainWindow failed to load:', code, desc, url);
+  });
+
   if (useDist) {
+    console.log('[Window] Loading from file:', distIndexPath);
     mainWindow.loadFile(distIndexPath, {
       query: { view: 'editor' },
     });
   } else {
+    console.log('[Window] Loading from dev server:', devServerUrl);
     mainWindow.loadURL(`${devServerUrl}?view=editor`);
   }
 
+  mainWindow.show();
+  mainWindow.focus();
+
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
+    mainWindow.focus();
   });
 
   mainWindow.on('closed', () => {
@@ -251,17 +261,29 @@ function stopPrompterSession() {
   }
 }
 
-app.whenReady().then(() => {
-  createMainWindow();
-  createOverlayWindow();
+const gotTheLock = app.requestSingleInstanceLock();
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow();
-      createOverlayWindow();
+if (!gotTheLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
     }
   });
-});
+
+  app.whenReady().then(() => {
+    createMainWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createMainWindow();
+      }
+    });
+  });
+}
 
 app.on('will-quit', () => {
   unregisterGlobalHotkeys();
