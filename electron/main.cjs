@@ -105,14 +105,19 @@ function getSelectedDisplay(displayId) {
 
 function createMainWindow() {
   mainWindow = new BrowserWindow({
-    width: 1140,
-    height: 800,
-    minWidth: 920,
-    minHeight: 640,
-    title: 'Notch Teleprompter',
-    backgroundColor: '#09090b',
+    width: 1200,
+    height: 820,
+    minWidth: 980,
+    minHeight: 660,
+    title: 'Notch',
+    backgroundColor: '#f5f4ef',
     show: false,
-    autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#f5f4ef',
+      symbolColor: '#19191d',
+      height: 38,
+    },
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
