@@ -12,6 +12,7 @@ import {
 import { PrompterSettings } from '../types';
 import { ScriptMatcher } from '../utils/scriptMatcher';
 import { AudioCapture } from '../utils/audioCapture';
+import { resolvePrompterStatus, PrompterStatusInfo } from '../utils/prompterStatus';
 
 interface DynamicIslandPrompterProps {
   script: string;
@@ -44,7 +45,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
 }) => {
   const isDark = settings.theme === 'dark';
 
-  const [isPlaying, setIsPlaying] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(!isPreview);
   const [currentWordIndex, setCurrentWordIndex] = useState(0);
   const [targetWordIndex, setTargetWordIndex] = useState(0);
   const [showSettingsPopover, setShowSettingsPopover] = useState(false);
@@ -305,7 +306,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
       onAudioLevel: (lvl) => setAudioLevel(lvl),
       onSpeechStateChange: (speaking) => {
         setIsSpeaking(speaking);
-        setVoiceStatus(speaking ? 'listening' : 'paused');
+        setVoiceStatus(speaking ? 'listening' : 'idle');
       },
       onAudioChunk: (wav) => {
         handleAudioChunk(wav);
@@ -454,6 +455,51 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     }
     return baseHeight;
   };
+
+  // Resolve current prompter status info (label, subtext, dot indicator, tooltips)
+  const statusInfo = useMemo<PrompterStatusInfo>(() => {
+    return resolvePrompterStatus({
+      isPlaying,
+      isVoiceMode,
+      micEnabled: settings.micEnabled,
+      isSpeaking,
+      voiceStatus,
+      matchingStatus,
+      currentWordIndex,
+      totalWords,
+      speed: settings.speed,
+      matchedText,
+    });
+  }, [
+    isPlaying,
+    isVoiceMode,
+    settings.micEnabled,
+    settings.speed,
+    isSpeaking,
+    voiceStatus,
+    matchingStatus,
+    currentWordIndex,
+    totalWords,
+    matchedText,
+  ]);
+
+  const handleStatusClick = useCallback(() => {
+    // If completed, clicking restarts playback
+    if (totalWords > 0 && currentWordIndex >= totalWords - 1) {
+      handleRestart();
+      setIsPlaying(true);
+      return;
+    }
+
+    // If microphone was muted in voice mode, clicking status unmutes it
+    if (isVoiceMode && settings.micEnabled === false) {
+      onUpdateSettings?.({ micEnabled: true });
+      return;
+    }
+
+    // Otherwise toggle play / pause
+    setIsPlaying((p) => !p);
+  }, [totalWords, currentWordIndex, isVoiceMode, settings.micEnabled, handleRestart, onUpdateSettings]);
 
   return (
     <div className={`relative flex flex-col items-center justify-start select-none ${isPreview ? 'w-auto' : 'w-full h-full'}`}>
@@ -784,52 +830,52 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
             ========================================================================= */}
         <div className="animate-notch-content flex items-center justify-center w-full h-5 shrink-0 z-20">
           <div
-            onClick={() => setIsPlaying(!isPlaying)}
+            onClick={handleStatusClick}
             className={`cursor-pointer inline-flex items-center space-x-2 py-0.5 px-2.5 rounded-full transition-all duration-150 active:scale-95 ${
               isDark ? 'hover:bg-zinc-800/80' : 'hover:bg-zinc-100'
             }`}
-            title="Click or press Space to Play / Pause"
+            title={statusInfo.tooltip}
           >
-            {/* Animated waveform bars */}
-            <div className="flex items-center space-x-[2.5px] h-3">
-              <span
-                style={{ height: `${getBarHeight(4, 8)}px` }}
-                className={`w-[2px] rounded-full transition-all duration-75 ${
-                  isDark ? 'bg-sky-400' : 'bg-blue-600'
-                } ${isPlaying && !isVoiceMode ? 'pulse-bar-1' : ''}`}
-              />
-              <span
-                style={{ height: `${getBarHeight(6, 10)}px` }}
-                className={`w-[2px] rounded-full transition-all duration-75 ${
-                  isDark ? 'bg-sky-400' : 'bg-blue-600'
-                } ${isPlaying && !isVoiceMode ? 'pulse-bar-2' : ''}`}
-              />
-              <span
-                style={{ height: `${getBarHeight(9, 12)}px` }}
-                className={`w-[2px] rounded-full transition-all duration-75 ${
-                  isDark ? 'bg-sky-400' : 'bg-blue-600'
-                } ${isPlaying && !isVoiceMode ? 'pulse-bar-3' : ''}`}
-              />
-              <span
-                style={{ height: `${getBarHeight(6, 10)}px` }}
-                className={`w-[2px] rounded-full transition-all duration-75 ${
-                  isDark ? 'bg-sky-400' : 'bg-blue-600'
-                } ${isPlaying && !isVoiceMode ? 'pulse-bar-2' : ''}`}
-              />
-              <span
-                style={{ height: `${getBarHeight(4, 8)}px` }}
-                className={`w-[2px] rounded-full transition-all duration-75 ${
-                  isDark ? 'bg-sky-400' : 'bg-blue-600'
-                } ${isPlaying && !isVoiceMode ? 'pulse-bar-1' : ''}`}
-              />
-            </div>
-
-            {/* Status Text (Only in manual mode) */}
-            {!isVoiceMode && (
-              <span className={`text-[11px] font-medium tracking-tight ${isDark ? 'text-zinc-400' : 'text-zinc-600'}`}>
-                {isPlaying ? 'Playing' : 'Paused • Space'}
-              </span>
+            {/* Show vertical bars ONLY when microphone is being used */}
+            {isVoiceMode && settings.micEnabled !== false && isPlaying && (
+              <div className="flex items-center space-x-[2px] h-3">
+                <span
+                  style={{ height: `${getBarHeight(4, 8)}px` }}
+                  className={`w-[2px] rounded-full transition-all duration-75 ${
+                    isDark ? 'bg-sky-400' : 'bg-blue-600'
+                  }`}
+                />
+                <span
+                  style={{ height: `${getBarHeight(6, 10)}px` }}
+                  className={`w-[2px] rounded-full transition-all duration-75 ${
+                    isDark ? 'bg-sky-400' : 'bg-blue-600'
+                  }`}
+                />
+                <span
+                  style={{ height: `${getBarHeight(9, 12)}px` }}
+                  className={`w-[2px] rounded-full transition-all duration-75 ${
+                    isDark ? 'bg-sky-400' : 'bg-blue-600'
+                  }`}
+                />
+                <span
+                  style={{ height: `${getBarHeight(6, 10)}px` }}
+                  className={`w-[2px] rounded-full transition-all duration-75 ${
+                    isDark ? 'bg-sky-400' : 'bg-blue-600'
+                  }`}
+                />
+                <span
+                  style={{ height: `${getBarHeight(4, 8)}px` }}
+                  className={`w-[2px] rounded-full transition-all duration-75 ${
+                    isDark ? 'bg-sky-400' : 'bg-blue-600'
+                  }`}
+                />
+              </div>
             )}
+
+            {/* Clean Status Text */}
+            <span className={`text-[11px] font-medium tracking-tight select-none ${isDark ? 'text-zinc-300' : 'text-zinc-700'}`}>
+              {statusInfo.label}
+            </span>
           </div>
         </div>
       </div>
