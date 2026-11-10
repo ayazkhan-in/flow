@@ -1,20 +1,15 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   X,
   Video,
   Mic,
   Settings,
-  Play,
-  Pause,
-  RotateCcw,
-  Plus,
   Minus,
-  ShieldCheck,
-  ChevronRight,
-  Sun,
-  Moon,
+  Plus,
 } from 'lucide-react';
 import { PrompterSettings } from '../types';
+import { ScriptMatcher } from '../utils/scriptMatcher';
+import { AudioCapture } from '../utils/audioCapture';
 
 interface DynamicIslandPrompterProps {
   script: string;
@@ -27,6 +22,13 @@ interface DynamicIslandPrompterProps {
     currentWordIndex: number;
     totalWords: number;
     progress: number;
+    isSpeaking?: boolean;
+    audioLevel?: number;
+    voiceStatus?: 'idle' | 'listening' | 'transcribing' | 'paused' | 'error';
+    matchingStatus?: 'waiting' | 'matched' | 'holding' | 'skipped';
+    lastTranscript?: string;
+    matchedText?: string;
+    whisperLatencyMs?: number;
   }) => void;
 }
 
@@ -44,6 +46,15 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
   const [isMicActive, setIsMicActive] = useState(true);
   const [isCameraActive, setIsCameraActive] = useState(true);
 
+  // Voice Follow state
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<'idle' | 'listening' | 'transcribing' | 'paused' | 'error'>('idle');
+  const [matchingStatus, setMatchingStatus] = useState<'waiting' | 'matched' | 'holding' | 'skipped'>('waiting');
+  const [lastTranscript, setLastTranscript] = useState('');
+  const [matchedText, setMatchedText] = useState('');
+  const [whisperLatencyMs, setWhisperLatencyMs] = useState(0);
+
   // Clean script text and split into words
   const words = useMemo(() => {
     const raw = script.trim()
@@ -54,8 +65,18 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
 
   const totalWords = words.length;
 
-  // Words per minute timing
-  // e.g. 130 WPM = 130 / 60 words per second -> interval per word = (60 / 130) * 1000 ms
+  // Script Matcher instance
+  const scriptMatcherRef = useRef<ScriptMatcher>(new ScriptMatcher(script));
+  useEffect(() => {
+    scriptMatcherRef.current.setScript(script);
+  }, [script]);
+
+  // Audio capture instance
+  const audioCaptureRef = useRef<AudioCapture | null>(null);
+  const currentWordIndexRef = useRef(currentWordIndex);
+  currentWordIndexRef.current = currentWordIndex;
+
+  // Words per minute timing for Manual mode
   const msPerWord = Math.max((60 / Math.max(settings.speed, 60)) * 1000, 150);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -86,9 +107,9 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     }
   }, [currentWordIndex]);
 
-  // Main playback timer
+  // Manual Mode playback timer (Only runs when playbackMode === 'manual')
   useEffect(() => {
-    if (!isPlaying) return;
+    if (!isPlaying || settings.playbackMode === 'voice') return;
 
     const timer = setInterval(() => {
       setCurrentWordIndex((prev) => {
@@ -102,7 +123,87 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     }, msPerWord);
 
     return () => clearInterval(timer);
-  }, [isPlaying, msPerWord, totalWords]);
+  }, [isPlaying, msPerWord, totalWords, settings.playbackMode]);
+
+  // Handle transcribed audio chunk from Whisper
+  const handleAudioChunk = useCallback(async (wavBuffer: Uint8Array) => {
+    if (!window.electronAPI?.transcribeAudio) return;
+
+    setVoiceStatus('transcribing');
+    try {
+      const res = await window.electronAPI.transcribeAudio(wavBuffer);
+      if (res.success && res.text) {
+        const text = res.text.trim();
+        setLastTranscript(text);
+        setWhisperLatencyMs(res.latencyMs);
+
+        // Run script matching
+        const matchResult = scriptMatcherRef.current.match(text, currentWordIndexRef.current);
+        setMatchingStatus(matchResult.status);
+
+        if (matchResult.status === 'matched' || matchResult.status === 'skipped') {
+          setCurrentWordIndex(matchResult.newWordIndex);
+          setMatchedText(matchResult.matchedText);
+        }
+
+        setVoiceStatus('listening');
+      } else {
+        setVoiceStatus('listening');
+      }
+    } catch (err: any) {
+      console.warn('[Voice Follow] Transcription error:', err);
+      setVoiceStatus('error');
+    }
+  }, []);
+
+  // Voice Follow Audio Capture Lifecycle
+  useEffect(() => {
+    if (settings.playbackMode !== 'voice' || !isPlaying) {
+      if (audioCaptureRef.current) {
+        audioCaptureRef.current.stop();
+        audioCaptureRef.current = null;
+      }
+      setAudioLevel(0);
+      setIsSpeaking(false);
+      setVoiceStatus('paused');
+      return;
+    }
+
+    // Initialize AudioCapture
+    const capture = new AudioCapture({
+      onAudioLevel: (lvl) => setAudioLevel(lvl),
+      onSpeechStateChange: (speaking) => {
+        setIsSpeaking(speaking);
+        setVoiceStatus(speaking ? 'listening' : 'paused');
+      },
+      onAudioChunk: (wav) => {
+        handleAudioChunk(wav);
+      },
+      onError: (errMsg) => {
+        console.error('[AudioCapture Error]:', errMsg);
+        setVoiceStatus('error');
+      },
+    });
+
+    // Sensitivity maps 1-100 to threshold ~0.035 - 0.008
+    const sensFactor = Math.min(100, Math.max(1, settings.voiceSensitivity || 50));
+    capture.vadThreshold = 0.032 - (sensFactor / 100) * 0.022;
+
+    audioCaptureRef.current = capture;
+    setVoiceStatus('listening');
+
+    capture.start(settings.audioDeviceId).catch((err) => {
+      console.error('[AudioCapture Start Error]:', err);
+      setVoiceStatus('error');
+    });
+
+    return () => {
+      capture.stop();
+      if (audioCaptureRef.current === capture) {
+        audioCaptureRef.current = null;
+      }
+    };
+  }, [settings.playbackMode, isPlaying, settings.audioDeviceId, settings.voiceSensitivity, handleAudioChunk]);
 
   // Notify parent of state changes
   useEffect(() => {
@@ -112,8 +213,27 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
       currentWordIndex,
       totalWords,
       progress,
+      isSpeaking,
+      audioLevel,
+      voiceStatus,
+      matchingStatus,
+      lastTranscript,
+      matchedText,
+      whisperLatencyMs,
     });
-  }, [isPlaying, currentWordIndex, totalWords, onStateChange]);
+  }, [
+    isPlaying,
+    currentWordIndex,
+    totalWords,
+    isSpeaking,
+    audioLevel,
+    voiceStatus,
+    matchingStatus,
+    lastTranscript,
+    matchedText,
+    whisperLatencyMs,
+    onStateChange,
+  ]);
 
   // Keyboard navigation
   useEffect(() => {
@@ -168,12 +288,25 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
   const handleRestart = () => {
     setCurrentWordIndex(0);
     setIsPlaying(false);
+    setMatchingStatus('waiting');
+    setLastTranscript('');
     if (containerRef.current) {
       containerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
   const [isHovered, setIsHovered] = useState(false);
+
+  // Compute dynamic height for the 5 audio visualizer bars based on live microphone level
+  const isVoiceMode = settings.playbackMode === 'voice';
+  const getBarHeight = (baseHeight: number, multiplier: number) => {
+    if (!isPlaying) return baseHeight;
+    if (isVoiceMode) {
+      if (!isSpeaking) return 4;
+      return Math.min(13, Math.max(4, Math.round(4 + audioLevel * multiplier)));
+    }
+    return baseHeight;
+  };
 
   return (
     <div className={`relative flex flex-col items-center justify-start select-none ${isPreview ? 'w-auto' : 'w-full h-full'}`}>
@@ -240,14 +373,18 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
               <Video className="w-3.5 h-3.5 stroke-[1.9]" />
             </button>
 
+            {/* Mic Icon: indicates voice follow status without text */}
             <button
-              onClick={() => setIsMicActive(!isMicActive)}
+              onClick={() => {
+                const nextMode = settings.playbackMode === 'voice' ? 'manual' : 'voice';
+                onUpdateSettings?.({ playbackMode: nextMode });
+              }}
               className={`p-1 rounded-full transition-all cursor-pointer ${
-                isMicActive
-                  ? 'text-blue-600 bg-blue-50/90 hover:bg-blue-100/90'
-                  : 'text-zinc-300 line-through'
+                isVoiceMode
+                  ? 'text-blue-600 bg-blue-50/90 hover:bg-blue-100/90 ring-1 ring-blue-500/20'
+                  : 'text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100/90'
               }`}
-              title="Microphone speech detection active"
+              title={isVoiceMode ? 'Voice Follow Mode Active' : 'Manual Scroll Mode'}
             >
               <Mic className="w-3.5 h-3.5 stroke-[2]" />
             </button>
@@ -277,36 +414,70 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
                     </span>
                   </div>
 
-                  {/* Speed */}
+                  {/* Mode switch */}
                   <div>
-                    <div className="flex justify-between mb-1">
-                      <span className="text-zinc-500 text-[11px]">Speed</span>
-                      <span className="font-mono font-semibold text-[11px]">{settings.speed} WPM</span>
+                    <div className="flex justify-between mb-1.5">
+                      <span className="text-zinc-500 text-[11px]">Mode</span>
+                      <span className="font-mono font-semibold text-[11px] capitalize">
+                        {settings.playbackMode === 'voice' ? 'Voice Follow' : 'Manual'}
+                      </span>
                     </div>
-                    <div className="flex items-center space-x-1.5">
+                    <div className="flex items-center p-0.5 bg-zinc-100 rounded-lg">
                       <button
-                        onClick={() => onUpdateSettings?.({ speed: Math.max(settings.speed - 10, 70) })}
-                        className="p-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 cursor-pointer"
+                        onClick={() => onUpdateSettings?.({ playbackMode: 'manual' })}
+                        className={`flex-1 py-1 rounded text-[11px] font-medium transition-all ${
+                          settings.playbackMode === 'manual'
+                            ? 'bg-white text-zinc-900 shadow-xs'
+                            : 'text-zinc-500 hover:text-zinc-900'
+                        }`}
                       >
-                        <Minus className="w-3 h-3" />
+                        Manual
                       </button>
-                      <input
-                        type="range"
-                        min="80"
-                        max="220"
-                        step="5"
-                        value={settings.speed}
-                        onChange={(e) => onUpdateSettings?.({ speed: Number(e.target.value) })}
-                        className="w-full accent-blue-600 h-1"
-                      />
                       <button
-                        onClick={() => onUpdateSettings?.({ speed: Math.min(settings.speed + 10, 240) })}
-                        className="p-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 cursor-pointer"
+                        onClick={() => onUpdateSettings?.({ playbackMode: 'voice' })}
+                        className={`flex-1 py-1 rounded text-[11px] font-medium transition-all ${
+                          settings.playbackMode === 'voice'
+                            ? 'bg-white text-zinc-900 shadow-xs'
+                            : 'text-zinc-500 hover:text-zinc-900'
+                        }`}
                       >
-                        <Plus className="w-3 h-3" />
+                        Voice
                       </button>
                     </div>
                   </div>
+
+                  {/* Speed (if manual) */}
+                  {settings.playbackMode === 'manual' && (
+                    <div>
+                      <div className="flex justify-between mb-1">
+                        <span className="text-zinc-500 text-[11px]">Speed</span>
+                        <span className="font-mono font-semibold text-[11px]">{settings.speed} WPM</span>
+                      </div>
+                      <div className="flex items-center space-x-1.5">
+                        <button
+                          onClick={() => onUpdateSettings?.({ speed: Math.max(settings.speed - 10, 70) })}
+                          className="p-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 cursor-pointer"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <input
+                          type="range"
+                          min="80"
+                          max="220"
+                          step="5"
+                          value={settings.speed}
+                          onChange={(e) => onUpdateSettings?.({ speed: Number(e.target.value) })}
+                          className="w-full accent-blue-600 h-1"
+                        />
+                        <button
+                          onClick={() => onUpdateSettings?.({ speed: Math.min(settings.speed + 10, 240) })}
+                          className="p-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Font Size */}
                   <div>
@@ -338,7 +509,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
           style={{
             maxHeight: '84px',
             lineHeight: settings.lineHeight,
-            fontSize: `${settings.fontSize}px`,
+            fontSize: `${settings.fontSize}px` passions: undefined,
             letterSpacing: '-0.015em',
           }}
         >
@@ -367,6 +538,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
         </div>
 
         {/* Bottom Blurred White Gradient with Status / Waveform Pill */}
+        {/* On the notch: in Voice Follow mode, only the icon/waveform is displayed without text */}
         <div
           className="absolute bottom-0 left-0 right-0 h-9 flex items-center justify-center z-20 pointer-events-none"
           style={{
@@ -384,36 +556,43 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
             {/* Blue animated waveform bars */}
             <div className="flex items-center space-x-[2.5px] h-3.5">
               <span
-                className={`w-[2.5px] bg-blue-600 rounded-full ${
-                  isPlaying ? 'pulse-bar-1' : 'h-[4px]'
+                style={{ height: `${getBarHeight(4, 8)}px` }}
+                className={`w-[2.5px] bg-blue-600 rounded-full transition-all duration-75 ${
+                  isPlaying && !isVoiceMode ? 'pulse-bar-1' : ''
                 }`}
               />
               <span
-                className={`w-[2.5px] bg-blue-600 rounded-full ${
-                  isPlaying ? 'pulse-bar-2' : 'h-[7px]'
+                style={{ height: `${getBarHeight(7, 11)}px` }}
+                className={`w-[2.5px] bg-blue-600 rounded-full transition-all duration-75 ${
+                  isPlaying && !isVoiceMode ? 'pulse-bar-2' : ''
                 }`}
               />
               <span
-                className={`w-[2.5px] bg-blue-600 rounded-full ${
-                  isPlaying ? 'pulse-bar-3' : 'h-[11px]'
+                style={{ height: `${getBarHeight(11, 14)}px` }}
+                className={`w-[2.5px] bg-blue-600 rounded-full transition-all duration-75 ${
+                  isPlaying && !isVoiceMode ? 'pulse-bar-3' : ''
                 }`}
               />
               <span
-                className={`w-[2.5px] bg-blue-600 rounded-full ${
-                  isPlaying ? 'pulse-bar-2' : 'h-[7px]'
+                style={{ height: `${getBarHeight(7, 11)}px` }}
+                className={`w-[2.5px] bg-blue-600 rounded-full transition-all duration-75 ${
+                  isPlaying && !isVoiceMode ? 'pulse-bar-2' : ''
                 }`}
               />
               <span
-                className={`w-[2.5px] bg-blue-600 rounded-full ${
-                  isPlaying ? 'pulse-bar-1' : 'h-[4px]'
+                style={{ height: `${getBarHeight(4, 8)}px` }}
+                className={`w-[2.5px] bg-blue-600 rounded-full transition-all duration-75 ${
+                  isPlaying && !isVoiceMode ? 'pulse-bar-1' : ''
                 }`}
               />
             </div>
 
-            {/* Status Text (e.g. "Paused • Press Space") */}
-            <span className="text-[12px] font-medium tracking-tight text-zinc-600">
-              {isPlaying ? 'Pausing with you' : 'Paused • Press Space'}
-            </span>
+            {/* Status Text: Only shown in Manual Scroll mode. In Voice Follow mode, only the icon is shown without text. */}
+            {!isVoiceMode && (
+              <span className="text-[12px] font-medium tracking-tight text-zinc-600">
+                {isPlaying ? 'Pausing with you' : 'Paused • Press Space'}
+              </span>
+            )}
           </div>
         </div>
       </div>
