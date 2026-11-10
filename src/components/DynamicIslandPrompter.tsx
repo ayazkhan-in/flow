@@ -173,101 +173,98 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     }
   };
 
-  const isDark = settings.theme === 'dark';
-  const opacityVal = (settings.opacity || 96) / 100;
+  const [isHovered, setIsHovered] = useState(false);
 
   return (
-    <div className={`relative flex flex-col items-center justify-start select-none ${isPreview ? 'w-full' : 'w-full h-full'}`}>
+    <div className={`relative flex flex-col items-center justify-start select-none ${isPreview ? 'w-auto' : 'w-full h-full'}`}>
       {/* The Dynamic Island Card */}
       <div
-        className={`relative transition-all duration-200 overflow-hidden ${
+        onMouseEnter={() => setIsHovered(true)}
+        onMouseLeave={() => {
+          setIsHovered(false);
+          setShowSettingsPopover(false);
+        }}
+        className={`relative transition-all duration-150 overflow-hidden flex flex-col justify-between ${
           isPreview
-            ? 'rounded-2xl border border-zinc-200 shadow-md bg-white text-zinc-900 w-full'
-            : 'rounded-b-[24px] border border-t-0 border-zinc-300/90 shadow-xl bg-white text-zinc-900 w-full h-full'
+            ? 'shadow-md bg-white text-zinc-900'
+            : 'bg-white text-zinc-900 w-full h-full'
         }`}
         style={{
-          width: isPreview ? '100%' : `${settings.width}px`,
-          maxWidth: `${settings.width}px`,
+          width: isPreview ? `${settings.width}px` : '100%',
+          maxWidth: isPreview ? '95vw' : '100%',
+          height: isPreview ? '175px' : '100%',
           backgroundColor: '#ffffff',
+          borderBottomLeftRadius: '22px',
+          borderBottomRightRadius: '22px',
+          borderTopLeftRadius: '0px',
+          borderTopRightRadius: '0px',
+          border: '1px solid #d4d4d8',
+          borderTop: 'none',
           padding: '8px 22px 10px 22px',
         }}
       >
-        {/* Top Header Row (Close icon on left, Camera, Mic, Settings on right) */}
-        <div className="flex items-center justify-between pb-2">
+        {/* Top Action Icons Row with Blurred Background on Hover */}
+        <div
+          className={`flex items-center justify-between pb-1 transition-opacity duration-200 ${
+            isHovered || showSettingsPopover ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
+          style={{ minHeight: '26px' }}
+        >
           {/* Left: Close icon */}
           <button
             onClick={onExit}
-            className={`p-1 rounded-md transition-colors ${
-              isDark ? 'text-zinc-400 hover:text-white hover:bg-white/10' : 'text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100'
-            }`}
+            className="p-1 rounded-full text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
             title="Return to script editor (Escape)"
           >
-            <X className="w-4 h-4 stroke-[2.2]" />
+            <X className="w-3.5 h-3.5 stroke-[2.2]" />
           </button>
 
           {/* Right Icons: Camera, Mic, Settings */}
-          <div className="flex items-center space-x-3.5">
+          <div className="flex items-center space-x-2.5">
             <button
               onClick={() => setIsCameraActive(!isCameraActive)}
-              className={`transition-colors p-0.5 ${
+              className={`p-1 rounded-full transition-colors cursor-pointer ${
                 isCameraActive
-                  ? isDark ? 'text-zinc-300 hover:text-white' : 'text-zinc-600 hover:text-zinc-900'
+                  ? 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100'
                   : 'text-zinc-300 line-through'
               }`}
               title="Camera status"
             >
-              <Video className="w-4 h-4 stroke-[1.9]" />
+              <Video className="w-3.5 h-3.5 stroke-[1.9]" />
             </button>
 
             <button
               onClick={() => setIsMicActive(!isMicActive)}
-              className={`transition-colors p-0.5 ${
+              className={`p-1 rounded-full transition-colors cursor-pointer ${
                 isMicActive
-                  ? 'text-blue-600 hover:text-blue-700'
+                  ? 'text-blue-600 hover:bg-blue-50'
                   : 'text-zinc-300 line-through'
               }`}
               title="Microphone speech detection active"
             >
-              <Mic className="w-4 h-4 stroke-[2]" />
+              <Mic className="w-3.5 h-3.5 stroke-[2]" />
             </button>
 
             <div className="relative">
               <button
                 onClick={() => setShowSettingsPopover(!showSettingsPopover)}
-                className={`transition-colors p-0.5 ${
+                className={`p-1 rounded-full transition-colors cursor-pointer ${
                   showSettingsPopover
-                    ? 'text-blue-600'
-                    : isDark ? 'text-zinc-400 hover:text-white' : 'text-zinc-500 hover:text-zinc-900'
+                    ? 'text-blue-600 bg-blue-50'
+                    : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100'
                 }`}
                 title="Settings & Appearance"
               >
-                <Settings className="w-4 h-4 stroke-[1.9]" />
+                <Settings className="w-3.5 h-3.5 stroke-[1.9]" />
               </button>
 
               {/* Quick Settings Dropdown Popover */}
               {showSettingsPopover && (
-                <div
-                  className={`absolute right-0 top-7 w-60 rounded-2xl p-3.5 shadow-2xl z-50 border text-xs space-y-3 ${
-                    isDark
-                      ? 'bg-zinc-900/95 border-zinc-700/80 text-zinc-100'
-                      : 'bg-white/95 border-zinc-200 text-zinc-800'
-                  }`}
-                >
-                  <div className="flex items-center justify-between border-b pb-2 border-zinc-200 dark:border-zinc-800">
+                <div className="absolute right-0 top-7 w-60 rounded-2xl p-3.5 shadow-xl z-50 border border-zinc-200 text-xs space-y-3 bg-white text-zinc-800 pointer-events-auto">
+                  <div className="flex items-center justify-between border-b pb-2 border-zinc-100">
                     <span className="font-semibold text-[11px] tracking-wide uppercase text-zinc-400">
                       Quick Tuning
                     </span>
-                    <button
-                      onClick={() =>
-                        onUpdateSettings?.({
-                          theme: isDark ? 'light' : 'dark',
-                        })
-                      }
-                      className="p-1 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500"
-                      title="Toggle light / dark appearance"
-                    >
-                      {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-zinc-600" />}
-                    </button>
                   </div>
 
                   {/* Speed */}
@@ -279,7 +276,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
                     <div className="flex items-center space-x-2">
                       <button
                         onClick={() => onUpdateSettings?.({ speed: Math.max(settings.speed - 10, 70) })}
-                        className="p-1 rounded bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200"
+                        className="p-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 cursor-pointer"
                       >
                         <Minus className="w-3 h-3" />
                       </button>
@@ -294,7 +291,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
                       />
                       <button
                         onClick={() => onUpdateSettings?.({ speed: Math.min(settings.speed + 10, 240) })}
-                        className="p-1 rounded bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200"
+                        className="p-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 cursor-pointer"
                       >
                         <Plus className="w-3 h-3" />
                       </button>
@@ -323,13 +320,13 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
           </div>
         </div>
 
-        {/* Text Presentation Reading Area */}
+        {/* Text Presentation Reading Area (Constrained maxHeight for reliable auto-scrolling) */}
         <div
           ref={containerRef}
           onClick={() => setIsPlaying(!isPlaying)}
-          className="cursor-pointer overflow-hidden transition-all duration-150"
+          className="cursor-pointer overflow-hidden transition-all duration-150 flex-1 my-0.5"
           style={{
-            maxHeight: '115px',
+            maxHeight: '92px',
             lineHeight: settings.lineHeight,
             fontSize: `${settings.fontSize}px`,
             letterSpacing: '-0.015em',
@@ -339,7 +336,6 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
             {words.map((word, idx) => {
               const isPast = idx < currentWordIndex;
               const isCurrent = idx === currentWordIndex;
-              const isFuture = idx > currentWordIndex;
 
               return (
                 <span
@@ -347,15 +343,9 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
                   ref={isCurrent ? activeWordRef : null}
                   className={`transition-all duration-150 inline-block ${
                     isCurrent
-                      ? isDark
-                        ? 'text-white font-semibold drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]'
-                        : 'text-zinc-950 font-semibold'
+                      ? 'text-zinc-950 font-semibold'
                       : isPast
-                      ? isDark
-                        ? 'text-zinc-300 font-medium'
-                        : 'text-zinc-900 font-medium'
-                      : isDark
-                      ? 'text-zinc-500 font-normal opacity-50'
+                      ? 'text-zinc-800 font-medium'
                       : 'text-zinc-400 font-normal opacity-60'
                   }`}
                 >
@@ -367,47 +357,43 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
         </div>
 
         {/* Bottom Audio Waveform & Status Indicator Pill */}
-        <div className="flex items-center justify-center pt-2.5">
+        <div className="flex items-center justify-center pt-1 shrink-0">
           <div
             onClick={() => setIsPlaying(!isPlaying)}
-            className="cursor-pointer inline-flex items-center space-x-2 py-0.5 px-3 rounded-full transition-all hover:bg-zinc-100/80 dark:hover:bg-zinc-800/80"
+            className="cursor-pointer inline-flex items-center space-x-2 py-0.5 px-3 rounded-full transition-colors hover:bg-zinc-100/90"
           >
             {/* Blue animated waveform bars */}
             <div className="flex items-center space-x-[2.5px] h-4">
               <span
                 className={`w-[2.5px] bg-blue-600 rounded-full ${
-                  isPlaying ? 'animate-wave-1' : 'h-[4px]'
+                  isPlaying ? 'pulse-bar-1' : 'h-[4px]'
                 }`}
               />
               <span
                 className={`w-[2.5px] bg-blue-600 rounded-full ${
-                  isPlaying ? 'animate-wave-2' : 'h-[7px]'
+                  isPlaying ? 'pulse-bar-2' : 'h-[7px]'
                 }`}
               />
               <span
                 className={`w-[2.5px] bg-blue-600 rounded-full ${
-                  isPlaying ? 'animate-wave-3' : 'h-[11px]'
+                  isPlaying ? 'pulse-bar-3' : 'h-[11px]'
                 }`}
               />
               <span
                 className={`w-[2.5px] bg-blue-600 rounded-full ${
-                  isPlaying ? 'animate-wave-2' : 'h-[7px]'
+                  isPlaying ? 'pulse-bar-2' : 'h-[7px]'
                 }`}
               />
               <span
                 className={`w-[2.5px] bg-blue-600 rounded-full ${
-                  isPlaying ? 'animate-wave-1' : 'h-[4px]'
+                  isPlaying ? 'pulse-bar-1' : 'h-[4px]'
                 }`}
               />
             </div>
 
-            {/* Status Text (e.g. "Pausing with you" as in the reference image) */}
-            <span
-              className={`text-[12px] font-medium tracking-tight ${
-                isDark ? 'text-zinc-400' : 'text-zinc-500'
-              }`}
-            >
-              {isPlaying ? 'Pausing with you' : 'Paused • Press Space'}
+            {/* Status Text (e.g. "Paused • Press Space") */}
+            <span className="text-[12px] font-medium tracking-tight text-zinc-600">
+              {isPlaying ? 'Pausing with you' : 'Paused \u2022 Press Space'}
             </span>
           </div>
         </div>

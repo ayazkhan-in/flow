@@ -1,14 +1,17 @@
 @import "tailwindcss";
 
 :root {
-  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: 'JetBrains Mono', monospace;
-}
-
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
+  --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --bg-canvas: #fbfbfa;
+  --bg-sidebar: #f5f4ef;
+  --bg-card: #ffffff;
+  --border-subtle: #e8e6df;
+  --border-muted: #dcdad2;
+  --text-primary: #18181b;
+  --text-secondary: #71717a;
+  --text-tertiary: #a1a1aa;
+  --accent: #2563eb;
 }
 
 html, body, #root {
@@ -16,43 +19,110 @@ html, body, #root {
   font-family: var(--font-sans);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Custom scrollbars */
+/* Custom minimal scrollbar */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.14);
+  background: #d4d4d8;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.25);
+  background: #a1a1aa;
 }
 
-/* Studio Card Style */
-.studio-card {
-  background: #ffffff;
-  border: 1px solid #e8e6df;
-  border-radius: 20px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03), 0 8px 24px -4px rgba(0, 0, 0, 0.03);
+/* Linear/Raycast style utility classes */
+.app-canvas {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
 }
 
-/* Crisp Clean Notch Card (No compositor artifacts) */
-.notch-card-light {
+.panel-card {
   background: #ffffff;
-  border: 1px solid rgba(0, 0, 0, 0.14);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
+}
+
+.notch-overlay-card {
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.12);
   border-top: none;
-  border-bottom-left-radius: 24px;
-  border-bottom-right-radius: 24px;
-  box-shadow: 0 12px 30px -4px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.06);
+  border-bottom-left-radius: 20px;
+  border-bottom-right-radius: 20px;
+  box-shadow: 0 12px 28px -4px rgba(0, 0, 0, 0.14), 0 2px 4px rgba(0, 0, 0, 0.04);
 }
 
-/* Window Drag Regions */
+/* Focus and input states */
+textarea:focus, input:focus, select:focus, button:focus {
+  outline: none;
+}
+
+/* Range input styling */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: #e4e4e7;
+  height: 4px;
+  border-radius: 9999px;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #18181b;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: transform 0.1s ease;
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+/* Switch toggle styling */
+.toggle-switch {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  background: #e4e4e7;
+  border-radius: 9999px;
+  transition: background 0.2s ease;
+  cursor: pointer;
+}
+
+.toggle-switch.active {
+  background: #18181b;
+}
+
+.toggle-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  background: #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.toggle-switch.active .toggle-knob {
+  transform: translateX(16px);
+}
+
+/* Drag regions */
 .drag-region {
   -webkit-app-region: drag;
 }
@@ -61,26 +131,26 @@ html, body, #root {
   -webkit-app-region: no-drag;
 }
 
-/* Blue Audio Waveform Bars Animation */
-@keyframes waveBar1 {
+/* Animated audio waveform bars */
+@keyframes barPulse1 {
   0%, 100% { height: 4px; }
   50% { height: 12px; }
 }
-@keyframes waveBar2 {
+@keyframes barPulse2 {
   0%, 100% { height: 6px; }
-  50% { height: 15px; }
+  50% { height: 14px; }
 }
-@keyframes waveBar3 {
+@keyframes barPulse3 {
   0%, 100% { height: 4px; }
-  50% { height: 11px; }
+  50% { height: 10px; }
 }
 
-.animate-wave-1 {
-  animation: waveBar1 1.1s ease-in-out infinite;
+.pulse-bar-1 {
+  animation: barPulse1 1.1s ease-in-out infinite;
 }
-.animate-wave-2 {
-  animation: waveBar2 0.9s ease-in-out infinite 0.15s;
+.pulse-bar-2 {
+  animation: barPulse2 0.9s ease-in-out infinite 0.15s;
 }
-.animate-wave-3 {
-  animation: waveBar3 1.2s ease-in-out infinite 0.3s;
+.pulse-bar-3 {
+  animation: barPulse3 1.2s ease-in-out infinite 0.3s;
 }

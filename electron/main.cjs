@@ -173,6 +173,7 @@ function createOverlayWindow() {
     skipTaskbar: true,
     resizable: false,
     hasShadow: false,
+    thickFrame: false,
     show: false,
     backgroundColor: '#00000000',
     focusable: true,
@@ -261,29 +262,15 @@ function stopPrompterSession() {
   }
 }
 
-const gotTheLock = app.requestSingleInstanceLock();
+app.whenReady().then(() => {
+  createMainWindow();
 
-if (!gotTheLock) {
-  app.quit();
-} else {
-  app.on('second-instance', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createMainWindow();
     }
   });
-
-  app.whenReady().then(() => {
-    createMainWindow();
-
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        createMainWindow();
-      }
-    });
-  });
-}
+});
 
 app.on('will-quit', () => {
   unregisterGlobalHotkeys();

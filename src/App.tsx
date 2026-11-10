@@ -80,7 +80,7 @@ export const App: React.FC = () => {
             <DynamicIslandPrompter
               script={script}
               settings={settings}
-              isPreview={false}
+              isPreview={true}
               onExit={() => setBrowserOverlayMode(false)}
               onUpdateSettings={(newSettings) => setSettings((p) => ({ ...p, ...newSettings }))}
             />

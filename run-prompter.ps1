@@ -1,11 +1,11 @@
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 Set-Location -Path $PSScriptRoot
 
 Remove-Item env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 
-$electronCmd = Join-Path $PSScriptRoot "node_modules\.bin\electron.cmd"
-if (Test-Path $electronCmd) {
-    & $electronCmd .
+$electronExe = Join-Path $PSScriptRoot "node_modules\electron\dist\electron.exe"
+if (Test-Path $electronExe) {
+    & $electronExe $PSScriptRoot
 } else {
-    npx electron .
+    npx electron $PSScriptRoot
 }
