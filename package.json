@@ -1,13 +1,13 @@
 {
-  "name": "notch-prompter",
+  "name": "flow",
   "version": "1.0.0",
-  "description": "Dynamic Island / notch-style Windows teleprompter with native screen capture exclusion",
+  "description": "Flow - Modern Dynamic Island Windows teleprompter with native screen capture exclusion",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "start": "electron .",
+    "start": "node run-electron.cjs",
     "preview": "vite preview"
   },
   "keywords": [

@@ -38,10 +38,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('prompter-action', subscription);
     return () => ipcRenderer.removeListener('prompter-action', subscription);
   },
+  onPrompterActiveChanged: (callback) => {
+    const subscription = (_event, active) => callback(active);
+    ipcRenderer.on('prompter-active-changed', subscription);
+    return () => ipcRenderer.removeListener('prompter-active-changed', subscription);
+  },
 
   sendAction: (action, payload) => ipcRenderer.invoke('send-action', { action, payload }),
 
   // Window Management
   minimizeWindow: () => ipcRenderer.invoke('minimize-window'),
+  maximizeWindow: () => ipcRenderer.invoke('maximize-window'),
   closeApp: () => ipcRenderer.invoke('close-app'),
+  isWindowMaximized: () => ipcRenderer.invoke('is-window-maximized'),
+  onMaximizeChange: (callback) => {
+    const sub = (_e, val) => callback(val);
+    ipcRenderer.on('window-maximize-changed', sub);
+    return () => ipcRenderer.removeListener('window-maximize-changed', sub);
+  },
+
+  // Whisper Speech Recognition
+  getWhisperStatus: () => ipcRenderer.invoke('whisper-get-status'),
+  startWhisper: () => ipcRenderer.invoke('whisper-start'),
+  stopWhisper: () => ipcRenderer.invoke('whisper-stop'),
+  transcribeAudio: (wavBuffer, prompt) => ipcRenderer.invoke('whisper-transcribe', wavBuffer, prompt),
 });

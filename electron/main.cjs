@@ -1,7 +1,10 @@
-const { app, BrowserWindow, ipcMain, screen, globalShortcut } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, globalShortcut, session } = require('electron');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
+const { WhisperManager } = require('./whisperManager.cjs');
+
+const whisperManager = new WhisperManager();
 
 let mainWindow = null;
 let overlayWindow = null;
@@ -18,6 +21,11 @@ let currentSettings = {
   highlightActiveLine: true,
   showTimeRemaining: true,
   notchGlow: false,
+  theme: 'light',
+  playbackMode: 'voice', // 'manual' | 'voice'
+  micEnabled: true, // microphone active by default in voice mode
+  audioDeviceId: '',
+  voiceSensitivity: 70,
 };
 let currentScript = '';
 let isOverlayActive = false;
@@ -25,6 +33,9 @@ let isOverlayActive = false;
 const distIndexPath = path.join(__dirname, '..', 'dist', 'index.html');
 const useDist = fs.existsSync(distIndexPath) && !process.env.VITE_DEV_SERVER_URL;
 const devServerUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
+const appIconPath = fs.existsSync(path.join(__dirname, '..', 'public', 'flow-app-logo.png'))
+  ? path.join(__dirname, '..', 'public', 'flow-app-logo.png')
+  : path.join(__dirname, '..', 'dist', 'flow-app-logo.png');
 
 let win32AffinityFunc = null;
 let win32GetAffinityFunc = null;
@@ -110,8 +121,10 @@ function createMainWindow() {
     height: 820,
     minWidth: 980,
     minHeight: 660,
-    title: 'Notch',
-    backgroundColor: '#f5f4ef',
+    title: 'Flow',
+    icon: appIconPath,
+    backgroundColor: '#fcfcfb',
+    frame: false,
     autoHideMenuBar: true,
     show: true,
     webPreferences: {
@@ -119,6 +132,14 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send('window-maximize-changed', true);
+  });
+
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send('window-maximize-changed', false);
   });
 
   mainWindow.webContents.on('did-finish-load', () => {
@@ -167,6 +188,8 @@ function createOverlayWindow() {
     height,
     x,
     y,
+    title: 'Flow Overlay',
+    icon: appIconPath,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
@@ -252,17 +275,32 @@ function stopPrompterSession() {
   unregisterGlobalHotkeys();
 
   if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send('prompter-action', 'stop');
+    overlayWindow.webContents.send('prompter-active-changed', false);
     overlayWindow.hide();
   }
 
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.show();
     mainWindow.focus();
+    mainWindow.webContents.send('prompter-active-changed', false);
     mainWindow.webContents.send('prompter-state-update', { isPlaying: false });
   }
 }
 
 app.whenReady().then(() => {
+  // Grant microphone access without blocking permission prompts
+  if (session && session.defaultSession) {
+    session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+      if (permission === 'media') return true;
+      return true;
+    });
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+      if (permission === 'media') return callback(true);
+      return callback(true);
+    });
+  }
+
   createMainWindow();
 
   app.on('activate', () => {
@@ -274,6 +312,7 @@ app.whenReady().then(() => {
 
 app.on('will-quit', () => {
   unregisterGlobalHotkeys();
+  whisperManager.stop();
 });
 
 app.on('window-all-closed', () => {
@@ -360,9 +399,18 @@ ipcMain.handle('start-prompter', (_event, payload) => {
 
   registerGlobalHotkeys();
 
-  // Minimize or hide main window
+  // Warm up Whisper model in background if Voice Follow is selected
+  if (currentSettings.playbackMode === 'voice') {
+    whisperManager.start().catch((err) => console.warn('[Whisper Warmup Error]:', err));
+  }
+
+  // Minimize or hide main window and notify of prompter active state
   if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('prompter-active-changed', true);
     mainWindow.hide();
+  }
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send('prompter-active-changed', true);
   }
 
   return { success: true };
@@ -393,6 +441,9 @@ ipcMain.handle('update-settings', (_event, newSettings) => {
   }
 
   if (mainWindow && !mainWindow.isDestroyed()) {
+    if (newSettings.theme) {
+      mainWindow.setBackgroundColor(newSettings.theme === 'dark' ? '#09090b' : '#fcfcfb');
+    }
     mainWindow.webContents.send('prompter-settings-update', currentSettings);
   }
 
@@ -415,12 +466,48 @@ ipcMain.handle('send-action', (_event, { action, payload }) => {
   return { success: true };
 });
 
+ipcMain.handle('is-window-maximized', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    return mainWindow.isMaximized();
+  }
+  return false;
+});
+
 ipcMain.handle('minimize-window', () => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.minimize();
   }
 });
 
+ipcMain.handle('maximize-window', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+    } else {
+      mainWindow.maximize();
+    }
+  }
+});
+
 ipcMain.handle('close-app', () => {
+  whisperManager.stop();
   app.quit();
+});
+
+// Whisper Speech Recognition Handlers
+ipcMain.handle('whisper-get-status', () => {
+  return whisperManager.getStatus();
+});
+
+ipcMain.handle('whisper-start', async () => {
+  return await whisperManager.start();
+});
+
+ipcMain.handle('whisper-stop', () => {
+  whisperManager.stop();
+  return { success: true };
+});
+
+ipcMain.handle('whisper-transcribe', async (_event, wavBuffer, prompt) => {
+  return await whisperManager.transcribe(wavBuffer, prompt);
 });

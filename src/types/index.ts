@@ -1,6 +1,14 @@
+export interface ScriptItem {
+  id: string;
+  title: string;
+  description: string;
+  text: string;
+  wpm?: number;
+}
+
 export interface PrompterSettings {
-  speed: number; // Words per minute (e.g. 140) or pixels/sec equivalent
-  fontSize: number; // in pixels (e.g. 20)
+  speed: number; // Words per minute (e.g. 185)
+  fontSize: number; // in pixels (e.g. 17)
   lineHeight: number; // multiplier (e.g. 1.5)
   letterSpacing: number; // in px (e.g. 0)
   opacity: number; // percentage (40 - 100)
@@ -12,6 +20,17 @@ export interface PrompterSettings {
   showTimeRemaining: boolean;
   notchGlow: boolean; // subtle glowing border
   theme: 'light' | 'dark'; // Clean luminous light or Obsidian dark
+
+  // Voice Follow Settings
+  playbackMode: 'manual' | 'voice';
+  audioDeviceId: string;
+  micEnabled?: boolean; // Controls whether mic hardware is actively capturing
+  voiceSensitivity: number; // 1 - 100
+  updateSpeed?: number; // in ms (e.g. 300)
+  autoSkipAhead?: boolean;
+  pauseOnSilence?: boolean;
+  leadWords?: number; // Reading eye-lead: words ahead of speech to offset detection latency (default: 3)
+  whisperModel?: 'tiny' | 'base'; // Local offline model (tiny.en recommended for real-time speed)
 }
 
 export interface DisplayInfo {
@@ -34,6 +53,15 @@ export interface PrompterState {
   totalLines: number;
   elapsedSeconds: number;
   totalEstimatedSeconds: number;
+
+  // Voice Follow State
+  isSpeaking: boolean;
+  audioLevel: number; // 0.0 - 1.0
+  voiceStatus: 'idle' | 'listening' | 'transcribing' | 'paused' | 'error';
+  matchingStatus: 'waiting' | 'matched' | 'holding' | 'skipped';
+  lastTranscript: string;
+  matchedText: string;
+  whisperLatencyMs: number;
 }
 
 export interface CaptureStatus {
@@ -41,6 +69,21 @@ export interface CaptureStatus {
   active: boolean;
   message: string;
   win32Code?: number;
+}
+
+export interface WhisperStatus {
+  available: boolean;
+  running: boolean;
+  modelLoaded: boolean;
+  port: number;
+  error?: string | null;
+}
+
+export interface TranscribeResponse {
+  success: boolean;
+  text: string;
+  latencyMs: number;
+  error?: string;
 }
 
 export interface ElectronAPI {
@@ -57,9 +100,19 @@ export interface ElectronAPI {
   onStateUpdate: (callback: (state: Partial<PrompterState>) => void) => () => void;
   onSettingsUpdate: (callback: (settings: PrompterSettings) => void) => () => void;
   onActionTriggered: (callback: (action: string) => void) => () => void;
+  onPrompterActiveChanged?: (callback: (active: boolean) => void) => () => void;
   sendAction: (action: string, payload?: any) => Promise<void>;
   minimizeWindow: () => Promise<void>;
+  maximizeWindow?: () => Promise<void>;
   closeApp: () => Promise<void>;
+  isWindowMaximized?: () => Promise<boolean>;
+  onMaximizeChange?: (callback: (isMaximized: boolean) => void) => () => void;
+
+  // Voice Recognition (Whisper.cpp)
+  getWhisperStatus: () => Promise<WhisperStatus>;
+  startWhisper: () => Promise<{ success: boolean; error?: string }>;
+  stopWhisper: () => Promise<void>;
+  transcribeAudio: (wavBuffer: Uint8Array, prompt?: string) => Promise<TranscribeResponse>;
 }
 
 declare global {

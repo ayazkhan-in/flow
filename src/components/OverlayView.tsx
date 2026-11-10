@@ -7,6 +7,17 @@ export const OverlayView: React.FC = () => {
   const [script, setScript] = useState<string>('');
   const [settings, setSettings] = useState<PrompterSettings>(DEFAULT_SETTINGS);
 
+  // Sync dark/light theme class on document.documentElement
+  useEffect(() => {
+    const isDark = settings.theme === 'dark';
+    if (isDark) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+    document.documentElement.setAttribute('data-theme', settings.theme || 'light');
+  }, [settings.theme]);
+
   useEffect(() => {
     // Load cached script/settings from localStorage
     try {
@@ -78,6 +89,7 @@ export const OverlayView: React.FC = () => {
     <div className="w-full h-full flex flex-col items-center justify-start bg-transparent overflow-hidden drag-region">
       <div className="no-drag w-full h-full flex justify-center">
         <DynamicIslandPrompter
+          key={`notch-${settings.theme}`}
           script={script}
           settings={settings}
           isPreview={false}
