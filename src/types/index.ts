@@ -8,11 +8,15 @@ export interface ScriptItem {
 
 export interface PrompterSettings {
   speed: number; // Words per minute (e.g. 185)
-  fontSize: number; // in pixels (e.g. 17)
-  lineHeight: number; // multiplier (e.g. 1.5)
+  fontSize: number; // in pixels (e.g. 19)
+  fontFamily?: 'plus-jakarta' | 'geist' | 'inter' | 'system'; // Teleprompter typeface
+  fontWeight?: number; // Base text weight (400, 500, 600, 700)
+  textAlign?: 'left' | 'center' | 'right'; // Teleprompter text alignment
+  lineHeight: number; // multiplier (e.g. 1.45)
   letterSpacing: number; // in px (e.g. 0)
   opacity: number; // percentage (40 - 100)
   width: number; // in pixels (380 - 800)
+  height?: number; // in pixels (120 - 260)
   topOffset: number; // in pixels from screen top (0 - 60)
   displayId: number; // selected display id
   captureExclusion: boolean; // Windows SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE
@@ -74,6 +78,7 @@ export interface CaptureStatus {
 export interface WhisperStatus {
   available: boolean;
   running: boolean;
+  loading?: boolean;
   modelLoaded: boolean;
   port: number;
   error?: string | null;
@@ -83,6 +88,7 @@ export interface TranscribeResponse {
   success: boolean;
   text: string;
   latencyMs: number;
+  notLoaded?: boolean;
   error?: string;
 }
 
@@ -91,9 +97,11 @@ export interface ElectronAPI {
   getDisplays: () => Promise<DisplayInfo[]>;
   getCaptureStatus: () => Promise<CaptureStatus>;
   setCaptureExclusion: (enabled: boolean) => Promise<{ success: boolean; message: string }>;
-  getPrompterData: () => Promise<{ script: string; settings: PrompterSettings }>;
+  getPrompterData: () => Promise<{ script: string; settings: PrompterSettings; isActive?: boolean }>;
   startPrompter: (payload: { script: string; settings: PrompterSettings }) => Promise<void>;
   stopPrompter: () => Promise<void>;
+  setOverlayExpanded?: (expanded: boolean) => Promise<{ success: boolean }>;
+  setPreviewOverlay?: (enabled: boolean, payload?: { script?: string; settings?: PrompterSettings }) => Promise<{ success: boolean }>;
   updateSettings: (settings: Partial<PrompterSettings>) => Promise<void>;
   syncState: (state: Partial<PrompterState>) => Promise<void>;
   onPrompterInit: (callback: (data: { script: string; settings: PrompterSettings }) => void) => () => void;

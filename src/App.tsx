@@ -63,8 +63,8 @@ export const App: React.FC = () => {
       const saved = localStorage.getItem('notch_prompter_settings');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed.width && (parsed.width > 460 || parsed.width < 320)) {
-          parsed.width = 420;
+        if (!parsed.width || parsed.width === 420 || parsed.width === 480 || parsed.width > 760 || parsed.width < 380) {
+          parsed.width = 560;
         }
         return { ...DEFAULT_SETTINGS, ...parsed };
       }
@@ -88,13 +88,16 @@ export const App: React.FC = () => {
   // Browser test mode (if not running inside Electron)
   const [browserOverlayMode, setBrowserOverlayMode] = useState<boolean>(false);
 
-  // Save changes to localStorage
+  // Save changes to localStorage (debounced to keep typing instantaneous)
   useEffect(() => {
-    try {
-      localStorage.setItem('notch_prompter_scripts', JSON.stringify(scripts));
-    } catch (e) {
-      console.warn('LocalStorage scripts save error', e);
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem('notch_prompter_scripts', JSON.stringify(scripts));
+      } catch (e) {
+        console.warn('LocalStorage scripts save error', e);
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
   }, [scripts]);
 
   useEffect(() => {
@@ -106,11 +109,14 @@ export const App: React.FC = () => {
   }, [activeScriptId]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('notch_prompter_script', script);
-    } catch (e) {
-      console.warn('LocalStorage script save error', e);
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem('notch_prompter_script', script);
+      } catch (e) {
+        console.warn('LocalStorage script save error', e);
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
   }, [script]);
 
   useEffect(() => {
@@ -244,7 +250,7 @@ export const App: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/45 dark:bg-black/75 flex flex-col items-center justify-start pt-0 backdrop-blur-xs transition-opacity duration-200">
           <div className="relative w-full flex justify-center">
             <DynamicIslandPrompter
-              key={`prompter-${settings.theme}-${browserOverlayMode}`}
+              key={`prompter-${browserOverlayMode}`}
               script={script}
               settings={settings}
               isPreview={true}

@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getPrompterData: () => ipcRenderer.invoke('get-prompter-data'),
   startPrompter: (payload) => ipcRenderer.invoke('start-prompter', payload),
   stopPrompter: () => ipcRenderer.invoke('stop-prompter'),
+  setOverlayExpanded: (expanded) => ipcRenderer.invoke('set-overlay-expanded', expanded),
+  setPreviewOverlay: (enabled, payload = {}) => ipcRenderer.invoke('set-preview-overlay', { enabled, ...payload }),
   updateSettings: (settings) => ipcRenderer.invoke('update-settings', settings),
   syncState: (state) => ipcRenderer.invoke('sync-state', state),
 

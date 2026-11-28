@@ -55,6 +55,7 @@ class WhisperManager {
     return {
       available: fs.existsSync(this.binPath) && fs.existsSync(this.modelPath),
       running: this.isReady && this.serverProcess !== null,
+      loading: this.isStarting,
       modelLoaded: fs.existsSync(this.modelPath),
       modelName: this.modelName || (this.modelPath.includes('tiny') ? 'tiny' : 'base'),
       port: this.port,
@@ -181,10 +182,13 @@ class WhisperManager {
 
   async transcribe(audioWavBuffer, prompt = '') {
     if (!this.isReady || !this.serverProcess) {
-      const startRes = await this.start();
-      if (!startRes.success) {
-        return { success: false, error: startRes.error, text: '', latencyMs: 0 };
-      }
+      return {
+        success: false,
+        notLoaded: true,
+        error: 'Whisper model is not loaded yet',
+        text: '',
+        latencyMs: 0,
+      };
     }
 
     const startTime = Date.now();

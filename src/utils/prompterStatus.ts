@@ -10,6 +10,7 @@ export type PrompterStatusCode =
   | 'voice_listening'   // Voice mode: mic active, listening for speech
   | 'voice_speaking'    // Voice mode: speech detected, actively tracking
   | 'voice_paused'      // Voice mode: user paused session
+  | 'model_unloaded'    // Voice mode: whisper model not loaded yet
   | 'mic_disabled'      // Voice mode: microphone is muted/disabled
   | 'mic_error'         // Audio/mic device error
   | 'completed'         // Script reached the end
@@ -19,6 +20,7 @@ export interface StatusContext {
   isPlaying: boolean;
   isVoiceMode: boolean;
   micEnabled?: boolean;
+  modelLoaded?: boolean;
   isSpeaking: boolean;
   voiceStatus: 'idle' | 'listening' | 'transcribing' | 'paused' | 'error';
   matchingStatus: 'waiting' | 'matched' | 'holding' | 'skipped';
@@ -75,16 +77,23 @@ export const PROMPTER_STATUS_REGISTRY: Record<
     waveformActive: false,
   }),
 
+  model_unloaded: () => ({
+    code: 'model_unloaded',
+    label: 'Load voice model',
+    tooltip: 'Load the Whisper voice model in the editor to enable speech following',
+    waveformActive: false,
+  }),
+
   voice_speaking: () => ({
     code: 'voice_speaking',
-    label: 'Listening',
+    label: 'Following your voice',
     tooltip: 'Voice detected • Tracking speech and scrolling automatically',
     waveformActive: true,
   }),
 
   voice_listening: () => ({
     code: 'voice_listening',
-    label: 'Listening',
+    label: 'Following your voice',
     tooltip: 'Voice follow active • Speak naturally to scroll',
     waveformActive: true,
   }),
@@ -123,6 +132,9 @@ export function resolvePrompterStatus(context: StatusContext): PrompterStatusInf
 
   // 2. Voice Follow Mode
   if (context.isVoiceMode) {
+    if (context.modelLoaded === false) {
+      return PROMPTER_STATUS_REGISTRY.model_unloaded(context);
+    }
     if (context.voiceStatus === 'error') {
       return PROMPTER_STATUS_REGISTRY.mic_error(context);
     }

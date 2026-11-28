@@ -6,6 +6,8 @@ import { DynamicIslandPrompter } from './DynamicIslandPrompter';
 export const OverlayView: React.FC = () => {
   const [script, setScript] = useState<string>('');
   const [settings, setSettings] = useState<PrompterSettings>(DEFAULT_SETTINGS);
+  const [sessionKey, setSessionKey] = useState<number>(0);
+  const [isVisible, setIsVisible] = useState<boolean>(!window.electronAPI);
 
   // Sync dark/light theme class on document.documentElement
   useEffect(() => {
@@ -26,8 +28,8 @@ export const OverlayView: React.FC = () => {
       if (savedScript) setScript(savedScript);
       if (savedSettings) {
         const parsed = JSON.parse(savedSettings);
-        if (parsed.width && (parsed.width > 460 || parsed.width < 320)) {
-          parsed.width = 420;
+        if (!parsed.width || parsed.width === 420 || parsed.width === 480 || parsed.width > 760 || parsed.width < 380) {
+          parsed.width = 560;
         }
         setSettings({ ...DEFAULT_SETTINGS, ...parsed });
       }
@@ -39,15 +41,26 @@ export const OverlayView: React.FC = () => {
     if (window.electronAPI) {
       window.electronAPI
         .getPrompterData()
-        .then((data) => {
+        .then((data: { script?: string; settings?: PrompterSettings; isActive?: boolean }) => {
           if (data.script) setScript(data.script);
           if (data.settings) setSettings((prev) => ({ ...prev, ...data.settings }));
+          if (data.isActive) {
+            setIsVisible(true);
+          }
         })
         .catch(console.warn);
 
       const unsubInit = window.electronAPI.onPrompterInit((data) => {
-        if (data.script) setScript(data.script);
+        if (data.script !== undefined) setScript(data.script);
         if (data.settings) setSettings((prev) => ({ ...prev, ...data.settings }));
+        setIsVisible(true);
+        setSessionKey((k) => k + 1);
+      });
+
+      const unsubActive = window.electronAPI.onPrompterActiveChanged?.((active) => {
+        if (!active) {
+          setIsVisible(false);
+        }
       });
 
       const unsubSettings = window.electronAPI.onSettingsUpdate((newSettings) => {
@@ -56,6 +69,7 @@ export const OverlayView: React.FC = () => {
 
       return () => {
         unsubInit?.();
+        unsubActive?.();
         unsubSettings?.();
       };
     }
@@ -86,17 +100,19 @@ export const OverlayView: React.FC = () => {
   };
 
   return (
-    <div className="w-full h-full flex flex-col items-center justify-start bg-transparent overflow-hidden drag-region">
+    <div className="w-full h-full flex flex-col items-center justify-start bg-transparent overflow-hidden drag-region px-[16px] pb-[18px]">
       <div className="no-drag w-full h-full flex justify-center">
-        <DynamicIslandPrompter
-          key={`notch-${settings.theme}`}
-          script={script}
-          settings={settings}
-          isPreview={false}
-          onExit={handleExit}
-          onUpdateSettings={handleUpdateSettings}
-          onStateChange={handleStateChange}
-        />
+        {isVisible && (
+          <DynamicIslandPrompter
+            key={`notch-${sessionKey}`}
+            script={script}
+            settings={settings}
+            isPreview={false}
+            onExit={handleExit}
+            onUpdateSettings={handleUpdateSettings}
+            onStateChange={handleStateChange}
+          />
+        )}
       </div>
     </div>
   );

@@ -5,16 +5,16 @@
   --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --bg-canvas: #ffffff;
-  --bg-sidebar: #fcfcfb;
-  --bg-card: #faf9f6;
-  --border-subtle: #f0eee9;
-  --border-muted: #e8e6df;
-  --border-active: #dcdad2;
+  --bg-sidebar: #f5f6f8;
+  --bg-card: #f5f6f8;
+  --border-subtle: #eceef2;
+  --border-muted: #e2e4e9;
+  --border-active: #d4d7de;
   --text-primary: #18181b;
   --text-secondary: #6b7280;
   --text-tertiary: #9ca3af;
-  --hover-bg: #f4f3ef;
-  --active-bg: #f0eee9;
+  --hover-bg: #eceef2;
+  --active-bg: #e6e8ed;
   --accent: #2563eb;
 }
 
@@ -34,6 +34,10 @@
 }
 
 html, body, #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
   background-color: transparent !important;
   font-family: var(--font-sans);
   overflow: hidden;
@@ -73,9 +77,7 @@ html, body, #root {
 
 .panel-card {
   background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
   border-radius: 12px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
 }
 
 /* Focus and input states */
@@ -87,33 +89,38 @@ textarea:focus, input:focus, select:focus, button:focus {
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
-  background: #e4e4e7;
+  --slider-fill: #2563eb;
+  --slider-track: #e4e4e7;
+  background: linear-gradient(
+    to right,
+    var(--slider-fill) 0%,
+    var(--slider-fill) var(--range-progress, 0%),
+    var(--slider-track) var(--range-progress, 0%),
+    var(--slider-track) 100%
+  );
   height: 4px;
   border-radius: 9999px;
   cursor: pointer;
-  transition: background 0.15s ease;
+  transition: background 0.1s ease;
 }
 
 .dark input[type="range"] {
-  background: #27272a;
+  --slider-fill: #38bdf8;
+  --slider-track: #27272a;
 }
 
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
-  background: #18181b;
-  border: 2px solid #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  background: #2563eb;
   transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1), background 0.15s ease;
 }
 
 .dark input[type="range"]::-webkit-slider-thumb {
-  background: #f4f4f5;
-  border: 2px solid #18181b;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  background: #38bdf8;
 }
 
 input[type="range"]::-webkit-slider-thumb:hover {
@@ -140,7 +147,7 @@ input[type="range"]::-webkit-slider-thumb:active {
 }
 
 .toggle-switch.active {
-  background: #18181b;
+  background: #2563eb;
 }
 
 .dark .toggle-switch.active {
@@ -205,60 +212,93 @@ input[type="range"]::-webkit-slider-thumb:active {
   scrollbar-width: none;
 }
 
-/* Word item relative container */
+/* =========================================================================
+   TELEPROMPTER CHARACTER-BY-CHARACTER KARAOKE SWEEP & WEIGHT TRANSITION
+   Zero-reflow optical weight shift + 1.08x active focus + feathered wipe
+   ========================================================================= */
+:root {
+  --prompter-spoken-color: #09090b;
+  --prompter-upcoming-color: #9ca3af;
+  --prompter-active-glow: rgba(9, 9, 11, 0.12);
+}
+
+.dark {
+  --prompter-spoken-color: #ffffff;
+  --prompter-upcoming-color: #71717a;
+  --prompter-active-glow: rgba(255, 255, 255, 0.42);
+}
+
 .prompter-word {
   position: relative;
   display: inline-block;
-  padding-bottom: 3px;
-  transition: color 0.18s ease-out;
+  color: var(--prompter-upcoming-color);
+  -webkit-text-stroke: 0px transparent;
+  transform-origin: center center;
+  transform: scale(1) translate3d(0, 0, 0);
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 2px glowing line: strictly glows the line itself, never the text */
-.prompter-word-line {
+.prompter-word.is-spoken {
+  color: var(--prompter-spoken-color);
+  -webkit-text-stroke: 0.28px var(--prompter-spoken-color);
+  transform: scale(1) translate3d(0, 0, 0);
+}
+
+.prompter-word.is-sweeping {
+  transform: scale(1.08) translate3d(0, -0.5px, 0);
+  z-index: 2;
+}
+
+.prompter-word.is-sweeping::after {
+  content: attr(data-word);
   position: absolute;
   left: 0;
-  right: 0;
-  bottom: 0px;
-  height: 2px;
-  background-color: #2563eb;
-  border-radius: 9999px;
-  box-shadow: 0 1px 4px 0 rgba(37, 99, 235, 0.4);
-  opacity: 0;
-  transform: scaleX(0.7);
-  transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s ease, box-shadow 0.2s ease;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  white-space: nowrap;
   pointer-events: none;
-}
-
-.dark .prompter-word-line {
-  background-color: #38bdf8;
-  box-shadow: 0 1px 6px 0 rgba(56, 189, 248, 0.65);
-}
-
-.prompter-word-line.active {
-  opacity: 1;
-  transform: scaleX(1);
+  color: var(--prompter-spoken-color);
+  -webkit-text-stroke: 0.28px var(--prompter-spoken-color);
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    #000 0%,
+    #000 35%,
+    rgba(0, 0, 0, 0.55) 48%,
+    rgba(0, 0, 0, 0) 62%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    #000 0%,
+    #000 35%,
+    rgba(0, 0, 0, 0.55) 48%,
+    rgba(0, 0, 0, 0) 62%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  -webkit-mask-size: 300% 100%;
+  mask-size: 300% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: calc(100% - var(--word-wipe, 0%)) 0%;
+  mask-position: calc(100% - var(--word-wipe, 0%)) 0%;
 }
 
 /* =========================================================================
    HIGH-PERFORMANCE HARDWARE-ACCELERATED NOTCH ENTRANCE ANIMATIONS
-   GPU Composited: translate3d + scale + opacity only (zero reflows, 120fps)
+   Instant, snappy reveal without sluggish delay
    ========================================================================= */
 
 @keyframes notchEntrance {
   0% {
-    transform: translate3d(0, -12px, 0) scaleX(0.38) scaleY(0.24);
+    transform: translate3d(0, -18px, 0) scale(0.32, 0.16);
     opacity: 0;
   }
-  35% {
-    transform: translate3d(0, 0, 0) scaleX(0.55) scaleY(0.45);
-    opacity: 1;
-  }
-  75% {
-    transform: translate3d(0, 0, 0) scaleX(1.02) scaleY(1.02);
+  22% {
     opacity: 1;
   }
   100% {
-    transform: translate3d(0, 0, 0) scaleX(1) scaleY(1);
+    transform: translate3d(0, 0, 0) scale(1, 1);
     opacity: 1;
   }
 }
@@ -275,14 +315,12 @@ input[type="range"]::-webkit-slider-thumb:active {
 }
 
 .animate-notch-entrance {
-  animation: notchEntrance 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: notchEntrance 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
   transform-origin: top center;
-  will-change: transform, opacity;
 }
 
 .animate-notch-content {
-  animation: notchContentReveal 280ms cubic-bezier(0.16, 1, 0.3, 1) 240ms both;
-  will-change: transform, opacity;
+  animation: notchContentReveal 240ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
 }
 
 /* App-wide micro-interactions */

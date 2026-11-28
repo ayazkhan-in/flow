@@ -2,11 +2,15 @@ import { PrompterSettings, ScriptItem } from '../types';
 
 export const DEFAULT_SETTINGS: PrompterSettings = {
   speed: 185, // Words per minute (matches reference 185 WPM)
-  fontSize: 17, // px (matches reference 17px)
-  lineHeight: 1.7, // clean readable spacing
+  fontSize: 19, // px - crisp readable Plus Jakarta Sans typography
+  fontFamily: 'plus-jakarta', // Clean Plus Jakarta Sans teleprompter font
+  fontWeight: 600, // Confident semibold base weight; spoken words gain subtle extra weight
+  textAlign: 'left', // Left, center, or right teleprompter alignment
+  lineHeight: 1.45, // clean readable spacing
   letterSpacing: 0,
   opacity: 96, // percentage
-  width: 420, // px - compact sleek dynamic island
+  width: 560, // px - sleek wide Dynamic Island notch proportions (non-square)
+  height: 152, // px - sleek notch height
   topOffset: 0, // Docked directly to screen top edge
   displayId: -1, // default primary display
   captureExclusion: true, // Windows SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE

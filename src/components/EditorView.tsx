@@ -37,12 +37,32 @@ import {
   Pencil,
   Clipboard,
   Check,
+  Sliders,
+  Loader2,
+  Cpu,
+  Eye,
+  RotateCcw,
+  CaseSensitive,
+  Bold,
+  ALargeSmall,
+  Timer,
+  UnfoldVertical,
+  MoveHorizontal,
+  MoveVertical,
+  Blend,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
 } from 'lucide-react';
 import { PrompterSettings, DisplayInfo, CaptureStatus, PrompterState, WhisperStatus, ScriptItem } from '../types';
 import { SAMPLE_SCRIPTS } from '../constants';
 import { AudioCapture } from '../utils/audioCapture';
+import { DynamicIslandPrompter } from './DynamicIslandPrompter';
+import { RangeSlider } from './RangeSlider';
 import flowLogoBlack from '../assets/flow-logo-black.png';
 import flowLogoWhite from '../assets/flow-logo-white.png';
+import wallpaperLight from '../assets/wallpaper-light.jpg';
+import wallpaperDark from '../assets/wallpaper-dark.jpg';
 
 interface EditorViewProps {
   script: string;
@@ -81,10 +101,17 @@ export const EditorView: React.FC<EditorViewProps> = ({
   const [activeNav, setActiveNav] = useState<'script' | 'presets' | 'settings'>('script');
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([]);
-  const [testAudioLevel, setTestAudioLevel] = useState<number>(0.24); // Resting initial level ~8 bars
   const [isTestSpeaking, setIsTestSpeaking] = useState<boolean>(false);
   const [whisperStatus, setWhisperStatus] = useState<WhisperStatus | null>(null);
+  const [isLoadingWhisper, setIsLoadingWhisper] = useState<boolean>(false);
+  const [whisperLoadError, setWhisperLoadError] = useState<string | null>(null);
+  const [isScreenPreviewActive, setIsScreenPreviewActive] = useState<boolean>(false);
+  const [previewResetKey, setPreviewResetKey] = useState<number>(0);
+  const [previewStageWidth, setPreviewStageWidth] = useState<number>(600);
+  const previewStageRef = useRef<HTMLDivElement | null>(null);
   const [liveState, setLiveState] = useState<Partial<PrompterState>>({});
+  const vuBarRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const lastActiveBarsRef = useRef<number>(-1);
 
   // UI Dropdowns and Popovers
   const [showFontSizeMenu, setShowFontSizeMenu] = useState<boolean>(false);
@@ -92,6 +119,10 @@ export const EditorView: React.FC<EditorViewProps> = ({
   const [showDocMenu, setShowDocMenu] = useState<boolean>(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
   const [showSidebarMenu, setShowSidebarMenu] = useState<boolean>(false);
+  const [openControlPopover, setOpenControlPopover] = useState<
+    'font' | 'weight' | 'align' | 'size' | 'speed' | 'lineHeight' | 'width' | 'height' | 'opacity' | null
+  >(null);
+  const controlToolbarRef = useRef<HTMLDivElement | null>(null);
 
   // Script Context Menu & Inline Rename State
   const [contextMenu, setContextMenu] = useState<{
@@ -160,16 +191,26 @@ export const EditorView: React.FC<EditorViewProps> = ({
     setContextMenu(null);
   };
 
-  // Close context menu or cancel renaming on Escape
+  // Close context menu, popovers, or cancel renaming on Escape / outside click
   useEffect(() => {
     const handleWindowKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setContextMenu(null);
         setRenamingScriptId(null);
+        setOpenControlPopover(null);
+      }
+    };
+    const handleWindowMouseDown = (e: MouseEvent) => {
+      if (controlToolbarRef.current && !controlToolbarRef.current.contains(e.target as Node)) {
+        setOpenControlPopover(null);
       }
     };
     window.addEventListener('keydown', handleWindowKeyDown);
-    return () => window.removeEventListener('keydown', handleWindowKeyDown);
+    window.addEventListener('mousedown', handleWindowMouseDown);
+    return () => {
+      window.removeEventListener('keydown', handleWindowKeyDown);
+      window.removeEventListener('mousedown', handleWindowMouseDown);
+    };
   }, []);
 
   // Formatting toggles (visual state)
@@ -223,6 +264,27 @@ export const EditorView: React.FC<EditorViewProps> = ({
 
   const [isPrompterRunning, setIsPrompterRunning] = useState(false);
 
+  const totalBars = 32;
+
+  const updateVuMeter = useCallback((level: number) => {
+    const litCount =
+      settings.playbackMode === 'voice' && settings.micEnabled
+        ? Math.max(0, Math.min(totalBars, Math.round(level * totalBars)))
+        : 0;
+    if (litCount === lastActiveBarsRef.current) return;
+    lastActiveBarsRef.current = litCount;
+
+    const dark = settings.theme === 'dark';
+    const offBg = dark ? '#27272a' : '#e5e7eb';
+    const onBg = '#22c55e';
+    for (let i = 0; i < totalBars; i++) {
+      const el = vuBarRefs.current[i];
+      if (el) {
+        el.style.backgroundColor = i < litCount ? onBg : offBg;
+      }
+    }
+  }, [settings.playbackMode, settings.micEnabled, settings.theme]);
+
   // Load displays, microphones, capture status & whisper status
   useEffect(() => {
     if (window.electronAPI) {
@@ -238,7 +300,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
         if (active && testCaptureRef.current) {
           testCaptureRef.current.stop();
           testCaptureRef.current = null;
-          setTestAudioLevel(0);
+          updateVuMeter(0);
           setIsTestSpeaking(false);
         }
       });
@@ -247,7 +309,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
         unsubPrompterActive?.();
       };
     }
-  }, []);
+  }, [updateVuMeter]);
 
   // Enumerate microphones
   useEffect(() => {
@@ -266,14 +328,14 @@ export const EditorView: React.FC<EditorViewProps> = ({
         testCaptureRef.current.stop();
         testCaptureRef.current = null;
       }
-      setTestAudioLevel(0);
+      updateVuMeter(0);
       setIsTestSpeaking(false);
       return;
     }
 
     const capture = new AudioCapture({
       onAudioLevel: (lvl) => {
-        setTestAudioLevel(lvl);
+        updateVuMeter(lvl);
       },
       onSpeechStateChange: (spk) => setIsTestSpeaking(spk),
     });
@@ -290,7 +352,13 @@ export const EditorView: React.FC<EditorViewProps> = ({
         testCaptureRef.current = null;
       }
     };
-  }, [settings.playbackMode, settings.micEnabled, settings.audioDeviceId, settings.voiceSensitivity, isPrompterRunning]);
+  }, [settings.playbackMode, settings.micEnabled, settings.audioDeviceId, settings.voiceSensitivity, isPrompterRunning, updateVuMeter]);
+
+  // Sync theme color on VU meter bars when theme switches while idle
+  useEffect(() => {
+    lastActiveBarsRef.current = -1;
+    updateVuMeter(0);
+  }, [settings.theme, updateVuMeter]);
 
   // Dynamic calculation of words and reading time
   const words = useMemo(() => {
@@ -325,14 +393,77 @@ export const EditorView: React.FC<EditorViewProps> = ({
   };
 
   const handleStartPrompterAction = useCallback(() => {
+    if (isScreenPreviewActive) {
+      setIsScreenPreviewActive(false);
+      window.electronAPI?.setPreviewOverlay?.(false);
+    }
     if (testCaptureRef.current) {
       testCaptureRef.current.stop();
       testCaptureRef.current = null;
-      setTestAudioLevel(0);
+      updateVuMeter(0);
       setIsTestSpeaking(false);
     }
     onStartPrompter();
-  }, [onStartPrompter]);
+  }, [isScreenPreviewActive, onStartPrompter, updateVuMeter]);
+
+  const handleLoadWhisperModel = useCallback(async () => {
+    if (!window.electronAPI?.startWhisper || isLoadingWhisper) return;
+    setIsLoadingWhisper(true);
+    setWhisperLoadError(null);
+    try {
+      const res = await window.electronAPI.startWhisper();
+      const status = await window.electronAPI.getWhisperStatus();
+      setWhisperStatus(status);
+      if (!res?.success && res?.error) {
+        setWhisperLoadError(res.error);
+      }
+    } catch (err: any) {
+      setWhisperLoadError(err?.message || 'Failed to load voice model');
+    } finally {
+      setIsLoadingWhisper(false);
+    }
+  }, [isLoadingWhisper]);
+
+  const handleUnloadWhisperModel = useCallback(async () => {
+    if (!window.electronAPI?.stopWhisper) return;
+    try {
+      await window.electronAPI.stopWhisper();
+      const status = await window.electronAPI.getWhisperStatus();
+      setWhisperStatus(status);
+      setWhisperLoadError(null);
+    } catch (err) {
+      console.warn('Error unloading whisper:', err);
+    }
+  }, []);
+
+  const handleToggleScreenPreview = useCallback(async () => {
+    const next = !isScreenPreviewActive;
+    setIsScreenPreviewActive(next);
+    if (window.electronAPI?.setPreviewOverlay) {
+      await window.electronAPI.setPreviewOverlay(next, { script, settings });
+    }
+  }, [isScreenPreviewActive, script, settings]);
+
+  // Auto-hide floating screen preview if user switches away from Settings tab
+  useEffect(() => {
+    if (activeNav !== 'settings' && isScreenPreviewActive) {
+      setIsScreenPreviewActive(false);
+      window.electronAPI?.setPreviewOverlay?.(false);
+    }
+  }, [activeNav, isScreenPreviewActive]);
+
+  // Keep live teleprompter preview scaled proportionally to any editor window size
+  useEffect(() => {
+    const el = previewStageRef.current;
+    if (!el || activeNav !== 'settings') return;
+    const updateWidth = () => {
+      setPreviewStageWidth(Math.max(220, el.clientWidth - 24));
+    };
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activeNav]);
 
   // Keyboard shortcut listener for Space (start prompter) and Esc
   useEffect(() => {
@@ -365,15 +496,6 @@ export const EditorView: React.FC<EditorViewProps> = ({
     }
     return 'Default (Realtek)';
   }, [settings.audioDeviceId, microphones]);
-
-  // Calculate active bars for 32-segment VU meter
-  const audioLevel = liveState.audioLevel !== undefined ? liveState.audioLevel : testAudioLevel;
-  const totalBars = 32;
-  const activeBarsCount = useMemo(() => {
-    if (settings.playbackMode !== 'voice' || !settings.micEnabled) return 0;
-    const rawCount = Math.round(audioLevel * totalBars);
-    return Math.max(0, Math.min(totalBars, rawCount));
-  }, [audioLevel, settings.playbackMode, settings.micEnabled]);
 
   // Text formatting insertion helper
   const handleApplyFormat = (prefix: string, suffix: string = prefix) => {
@@ -450,7 +572,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
       {/* =========================================================================
           LEFT SIDEBAR (Navigation, Recents, Brand, Protection & Minimal Theme Switch)
           ========================================================================= */}
-      <aside className="w-[240px] shrink-0 bg-[#fcfcfb] dark:bg-[#121214] border-r border-[#f0eee9] dark:border-[#27272a] flex flex-col justify-between p-4.5 pt-3.5 select-none transition-colors duration-200">
+      <aside className="w-[240px] shrink-0 bg-[#f5f6f8] dark:bg-[#111113] flex flex-col justify-between p-4.5 pt-3.5 select-none transition-colors duration-200">
         <div className="flex flex-col h-full">
           {/* Brand Header & Window Drag Area */}
           <div
@@ -472,8 +594,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
               onClick={() => setActiveNav('script')}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-all duration-150 cursor-pointer active:scale-[0.98] ${
                 activeNav === 'script'
-                  ? 'bg-[#f0eee9] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
-                  : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#f4f3ef] dark:hover:bg-[#1f1f23]'
+                  ? 'bg-[#e6e8ed] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
+                  : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#1f1f23]'
               }`}
             >
               <FileText className="w-4 h-4 stroke-[1.9]" />
@@ -484,8 +606,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
               onClick={() => setActiveNav('presets')}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-all duration-150 cursor-pointer active:scale-[0.98] ${
                 activeNav === 'presets'
-                  ? 'bg-[#f0eee9] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
-                  : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#f4f3ef] dark:hover:bg-[#1f1f23]'
+                  ? 'bg-[#e6e8ed] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
+                  : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#1f1f23]'
               }`}
             >
               <Layers className="w-4 h-4 stroke-[1.9]" />
@@ -496,8 +618,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
               onClick={() => setActiveNav('settings')}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-all duration-150 cursor-pointer active:scale-[0.98] ${
                 activeNav === 'settings'
-                  ? 'bg-[#f0eee9] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
-                  : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#f4f3ef] dark:hover:bg-[#1f1f23]'
+                  ? 'bg-[#e6e8ed] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
+                  : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#1f1f23]'
               }`}
             >
               <SettingsIcon className="w-4 h-4 stroke-[1.9]" />
@@ -514,7 +636,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <button
                 type="button"
                 onClick={onCreateScript}
-                className="w-5 h-5 flex items-center justify-center rounded-md text-[#9ca3af] dark:text-[#71717a] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#f4f3ef] dark:hover:bg-[#1f1f23] transition-colors cursor-pointer"
+                className="w-5 h-5 flex items-center justify-center rounded-md text-[#9ca3af] dark:text-[#71717a] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#1f1f23] transition-colors cursor-pointer"
                 title="Create new script"
               >
                 <Plus className="w-3.5 h-3.5 stroke-[2]" />
@@ -552,8 +674,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
                     onContextMenu={(e) => handleScriptContextMenu(e, item)}
                     className={`group w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium transition-all duration-150 cursor-pointer text-left select-none active:scale-[0.99] ${
                       isActive
-                        ? 'bg-[#f0eee9] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
-                        : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#f4f3ef] dark:hover:bg-[#1f1f23]'
+                        ? 'bg-[#e6e8ed] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
+                        : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#1f1f23]'
                     }`}
                     title="Right-click for options (Rename, Duplicate, Delete)"
                   >
@@ -582,7 +704,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <button
                 type="button"
                 onClick={onCreateScript}
-                className="w-full flex items-center gap-2 px-3 py-2 text-[13px] font-medium text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#f4f3ef] dark:hover:bg-[#1f1f23] rounded-lg cursor-pointer transition-all duration-150 active:scale-[0.98] mt-1"
+                className="w-full flex items-center gap-2 px-3 py-2 text-[13px] font-medium text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#1f1f23] rounded-lg cursor-pointer transition-all duration-150 active:scale-[0.98] mt-1"
               >
                 <Plus className="w-3.5 h-3.5 stroke-[2]" />
                 <span>New Script</span>
@@ -591,12 +713,12 @@ export const EditorView: React.FC<EditorViewProps> = ({
           </div>
 
           {/* Left Sidebar Footer (Protection Status, Minimal Theme Toggle & Options) */}
-          <div className="pt-3 border-t border-[#f0eee9] dark:border-[#27272a] space-y-2 mt-auto">
+          <div className="pt-3 space-y-2 mt-auto">
             {/* Capture Exclusion Status Row */}
             <div
               onClick={() => handleCaptureToggle(!settings.captureExclusion)}
-              className="flex items-center justify-between px-2 py-1.5 text-xs text-[#374151] dark:text-[#d4d4d8] hover:bg-[#f4f3ef] dark:hover:bg-[#1f1f23] rounded-lg cursor-pointer transition-colors"
-              title="Click to toggle Windows SetWindowDisplayAffinity capture protection"
+              className="flex items-center justify-between px-2 py-1.5 text-xs text-[#374151] dark:text-[#d4d4d8] hover:bg-[#eaecf0] dark:hover:bg-[#1f1f23] rounded-lg cursor-pointer transition-colors"
+              title="Toggle hidden from screen capture"
             >
               <div className="flex items-center gap-2">
                 <span
@@ -610,12 +732,12 @@ export const EditorView: React.FC<EditorViewProps> = ({
             </div>
 
             {/* Small Minimal Theme Switcher */}
-            <div className="flex items-center justify-between px-2 py-1.5 text-xs rounded-lg transition-colors hover:bg-[#f4f3ef] dark:hover:bg-[#1f1f23]">
+            <div className="flex items-center justify-between px-2 py-1.5 text-xs rounded-lg transition-colors hover:bg-[#eceef2] dark:hover:bg-[#1f1f23]">
               <div className="flex items-center gap-2">
                 {isDark ? (
-                  <Moon className="w-3.5 h-3.5 text-sky-400 stroke-[1.9] transition-transform duration-200" />
+                  <Moon className="w-3.5 h-3.5 text-[#52525b] dark:text-[#a1a1aa] stroke-[1.9] transition-transform duration-200" />
                 ) : (
-                  <Sun className="w-3.5 h-3.5 text-amber-500 stroke-[1.9] transition-transform duration-200" />
+                  <Sun className="w-3.5 h-3.5 text-[#52525b] dark:text-[#a1a1aa] stroke-[1.9] transition-transform duration-200" />
                 )}
                 <span className="font-medium text-[12px] text-[#374151] dark:text-[#d4d4d8]">
                   {isDark ? 'Dark mode' : 'Light mode'}
@@ -643,20 +765,20 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <span className="font-mono">v1.1.0</span>
               <button
                 onClick={() => setShowSidebarMenu(!showSidebarMenu)}
-                className="p-1 rounded-md text-[#9ca3af] dark:text-[#71717a] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#f4f3ef] dark:hover:bg-[#1f1f23] transition-colors cursor-pointer"
+                className="p-1 rounded-md text-[#9ca3af] dark:text-[#71717a] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#1f1f23] transition-colors cursor-pointer"
               >
                 <MoreHorizontal className="w-4 h-4" />
               </button>
 
               {/* Sidebar popup menu */}
               {showSidebarMenu && (
-                <div className="absolute bottom-7 right-0 w-48 bg-white dark:bg-[#1c1c1f] rounded-xl shadow-lg border border-[#e5e5e0] dark:border-[#2e2e32] py-1.5 z-50 text-xs text-[#374151] dark:text-[#d4d4d8]">
+                <div className="absolute bottom-7 right-0 w-48 bg-white dark:bg-[#1c1c1f] rounded-xl shadow-lg py-1.5 z-50 text-xs text-[#374151] dark:text-[#d4d4d8]">
                   <button
                     onClick={() => {
                       setShowShortcutsModal(true);
                       setShowSidebarMenu(false);
                     }}
-                    className="w-full text-left px-3 py-1.5 hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] flex items-center gap-2 transition-colors cursor-pointer"
+                    className="w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] flex items-center gap-2 transition-colors cursor-pointer"
                   >
                     <Keyboard className="w-3.5 h-3.5" />
                     <span>View Shortcuts</span>
@@ -666,7 +788,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                       updateSetting('captureExclusion', !settings.captureExclusion);
                       setShowSidebarMenu(false);
                     }}
-                    className="w-full text-left px-3 py-1.5 hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] flex items-center gap-2 transition-colors cursor-pointer"
+                    className="w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] flex items-center gap-2 transition-colors cursor-pointer"
                   >
                     <ShieldCheck className="w-3.5 h-3.5" />
                     <span>Toggle Protection</span>
@@ -676,12 +798,12 @@ export const EditorView: React.FC<EditorViewProps> = ({
                       updateSetting('theme', isDark ? 'light' : 'dark');
                       setShowSidebarMenu(false);
                     }}
-                    className="w-full text-left px-3 py-1.5 hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] flex items-center gap-2 transition-colors cursor-pointer"
+                    className="w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] flex items-center gap-2 transition-colors cursor-pointer"
                   >
                     {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
                     <span>Switch to {isDark ? 'Light' : 'Dark'} Mode</span>
                   </button>
-                  <div className="h-px bg-[#f0eee9] dark:bg-[#27272a] my-1" />
+                  <div className="h-px bg-[#e6e8ed] dark:bg-[#27272a] my-1" />
                   <div className="px-3 py-1 text-[10px] text-[#9ca3af] dark:text-[#71717a]">
                     Flow v1.1.0 (Windows Native)
                   </div>
@@ -709,7 +831,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   const idx = scripts.findIndex((s) => s.id === currentItem.id);
                   if (idx > 0) onSelectScript?.(scripts[idx - 1].id);
                 }}
-                className="w-6 h-6 flex items-center justify-center rounded-md hover:bg-[#f4f3ef] dark:hover:bg-[#1f1f23] text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] cursor-pointer transition-all active:scale-95"
+                className="w-6 h-6 flex items-center justify-center rounded-md hover:bg-[#eceef2] dark:hover:bg-[#1f1f23] text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] cursor-pointer transition-all active:scale-95"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -718,7 +840,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   const idx = scripts.findIndex((s) => s.id === currentItem.id);
                   if (idx >= 0 && idx < scripts.length - 1) onSelectScript?.(scripts[idx + 1].id);
                 }}
-                className="w-6 h-6 flex items-center justify-center rounded-md hover:bg-[#f4f3ef] dark:hover:bg-[#1f1f23] text-[#d1d5db] dark:text-[#3f3f46] hover:text-[#18181b] dark:hover:text-[#f4f4f5] cursor-pointer transition-all active:scale-95"
+                className="w-6 h-6 flex items-center justify-center rounded-md hover:bg-[#eceef2] dark:hover:bg-[#1f1f23] text-[#d1d5db] dark:text-[#3f3f46] hover:text-[#18181b] dark:hover:text-[#f4f4f5] cursor-pointer transition-all active:scale-95"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -736,19 +858,19 @@ export const EditorView: React.FC<EditorViewProps> = ({
             <div className="relative">
               <button
                 onClick={() => setShowDocMenu(!showDocMenu)}
-                className="w-7 h-7 flex items-center justify-center rounded-lg text-[#9ca3af] dark:text-[#71717a] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#f4f3ef] dark:hover:bg-[#1f1f23] transition-colors cursor-pointer"
+                className="w-7 h-7 flex items-center justify-center rounded-lg text-[#9ca3af] dark:text-[#71717a] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#1f1f23] transition-colors cursor-pointer"
               >
                 <MoreHorizontal className="w-4 h-4" />
               </button>
 
               {showDocMenu && (
-                <div className="absolute right-0 top-8 w-48 bg-white dark:bg-[#1c1c1f] rounded-xl shadow-xl border border-[#e5e5e0] dark:border-[#2e2e32] py-1.5 z-50 text-xs text-[#374151] dark:text-[#d4d4d8]">
+                <div className="absolute right-0 top-8 w-48 bg-white dark:bg-[#1c1c1f] rounded-xl shadow-lg py-1.5 z-50 text-xs text-[#374151] dark:text-[#d4d4d8]">
                   <button
                     onClick={() => {
                       navigator.clipboard.writeText(script);
                       setShowDocMenu(false);
                     }}
-                    className="w-full text-left px-3 py-1.5 hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] flex items-center gap-2 cursor-pointer transition-colors"
+                    className="w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] flex items-center gap-2 cursor-pointer transition-colors"
                   >
                     <Copy className="w-3.5 h-3.5" />
                     <span>Copy Full Script</span>
@@ -763,14 +885,14 @@ export const EditorView: React.FC<EditorViewProps> = ({
                       a.click();
                       setShowDocMenu(false);
                     }}
-                    className="w-full text-left px-3 py-1.5 hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] flex items-center gap-2 cursor-pointer transition-colors"
+                    className="w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] flex items-center gap-2 cursor-pointer transition-colors"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>Export as Text</span>
                   </button>
                   {scripts.length > 1 && (
                     <>
-                      <div className="h-px bg-[#f0eee9] dark:bg-[#27272a] my-1" />
+                      <div className="h-px bg-[#e6e8ed] dark:bg-[#27272a] my-1" />
                       <button
                         onClick={() => {
                           onDeleteScript?.(currentItem.id);
@@ -791,7 +913,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
 
         {/* View Switching: Script (default) vs Presets vs Settings */}
         {activeNav === 'script' && (
-          <div className="flex-1 flex flex-col px-10 pt-4 pb-8 overflow-y-auto max-w-4xl w-full mx-auto">
+          <div className="flex-1 overflow-y-auto">
+            <div className="flex flex-col min-h-full px-8 pt-5 pb-10 max-w-[680px] w-full mx-auto">
             {/* Title & Subtitle Section */}
             <div className="mb-4">
               <input
@@ -812,34 +935,31 @@ export const EditorView: React.FC<EditorViewProps> = ({
 
             {/* Stat Badges / Pills Row */}
             <div className="flex items-center gap-2 mb-6">
-              {/* Words Pill */}
-              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#e8e6df] dark:border-[#27272a] bg-[#faf9f6] dark:bg-[#18181b] text-[12px] font-medium text-[#374151] dark:text-[#d4d4d8] shadow-2xs hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f2f3f6] dark:bg-[#18181b] text-[12px] font-medium text-[#374151] dark:text-[#d4d4d8]">
                 <FileText className="w-3.5 h-3.5 text-[#6b7280] dark:text-[#a1a1aa] stroke-[1.8]" />
                 <span>{words} words</span>
               </div>
 
-              {/* Time Estimate Pill */}
-              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#e8e6df] dark:border-[#27272a] bg-[#faf9f6] dark:bg-[#18181b] text-[12px] font-medium text-[#374151] dark:text-[#d4d4d8] shadow-2xs hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f2f3f6] dark:bg-[#18181b] text-[12px] font-medium text-[#374151] dark:text-[#d4d4d8]">
                 <CirclePause className="w-3.5 h-3.5 text-[#6b7280] dark:text-[#a1a1aa] stroke-[1.8]" />
                 <span>{timeFormatted}</span>
               </div>
 
-              {/* WPM Pill */}
-              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#e8e6df] dark:border-[#27272a] bg-[#faf9f6] dark:bg-[#18181b] text-[12px] font-medium text-[#374151] dark:text-[#d4d4d8] shadow-2xs hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f2f3f6] dark:bg-[#18181b] text-[12px] font-medium text-[#374151] dark:text-[#d4d4d8]">
                 <AudioWaveform className="w-3.5 h-3.5 text-[#6b7280] dark:text-[#a1a1aa] stroke-[1.8]" />
                 <span>{targetWpm} WPM</span>
               </div>
             </div>
 
             {/* Rich Formatting Toolbar */}
-            <div className="border border-[#e8e6df] dark:border-[#27272a] bg-white dark:bg-[#18181b] rounded-2xl p-2 px-3 flex items-center justify-between shadow-2xs mb-6 relative transition-colors">
+            <div className="bg-[#f2f3f6] dark:bg-[#18181b] rounded-2xl p-1.5 px-3 flex items-center justify-between mb-6 relative transition-colors">
               {/* Left Toolbar Controls */}
               <div className="flex items-center">
                 {/* Font Size Selector Dropdown: "Aa 17px v" */}
                 <div className="relative">
                   <button
                     onClick={() => setShowFontSizeMenu(!showFontSizeMenu)}
-                    className="flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] text-[13px] font-medium text-[#374151] dark:text-[#d4d4d8] cursor-pointer transition-all active:scale-[0.98]"
+                    className="flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-[#e6e8ed] dark:hover:bg-[#27272a] text-[13px] font-medium text-[#374151] dark:text-[#d4d4d8] cursor-pointer transition-all active:scale-[0.98]"
                   >
                     <span className="font-serif font-bold text-sm">Aa</span>
                     <span>{settings.fontSize || 17}px</span>
@@ -848,7 +968,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
 
                   {/* Font Size Dropdown Popover */}
                   {showFontSizeMenu && (
-                    <div className="absolute left-0 top-9 w-24 bg-white dark:bg-[#1c1c1f] rounded-xl shadow-lg border border-[#e5e5e0] dark:border-[#2e2e32] py-1 z-50 text-xs text-[#374151] dark:text-[#d4d4d8]">
+                    <div className="absolute left-0 top-9 w-24 bg-white dark:bg-[#1c1c1f] rounded-xl shadow-lg py-1 z-50 text-xs text-[#374151] dark:text-[#d4d4d8]">
                       {[14, 15, 16, 17, 18, 20, 22, 24].map((sz) => (
                         <button
                           key={sz}
@@ -856,8 +976,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
                             updateSetting('fontSize', sz);
                             setShowFontSizeMenu(false);
                           }}
-                          className={`w-full text-left px-3 py-1.5 hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] cursor-pointer transition-colors ${
-                            (settings.fontSize || 17) === sz ? 'font-bold bg-[#f0eee9] dark:bg-[#27272a]' : ''
+                          className={`w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] cursor-pointer transition-colors ${
+                            (settings.fontSize || 17) === sz ? 'font-bold bg-[#e6e8ed] dark:bg-[#27272a]' : ''
                           }`}
                         >
                           {sz}px
@@ -868,7 +988,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 </div>
 
                 {/* Vertical Divider */}
-                <div className="w-px h-4 bg-[#e8e6df] dark:bg-[#27272a] mx-2" />
+                <div className="w-px h-4 bg-[#e2e4e9] dark:bg-[#27272a] mx-2" />
 
                 {/* Text Styles (B, I, U, S) */}
                 <div className="flex items-center gap-0.5">
@@ -878,7 +998,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                       handleApplyFormat('**');
                     }}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-sm transition-all cursor-pointer active:scale-95 ${
-                      isBold ? 'bg-[#f0eee9] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]' : 'text-[#374151] dark:text-[#d4d4d8] hover:bg-[#f4f3ef] dark:hover:bg-[#27272a]'
+                      isBold ? 'bg-[#e6e8ed] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]' : 'text-[#374151] dark:text-[#d4d4d8] hover:bg-[#eceef2] dark:hover:bg-[#27272a]'
                     }`}
                     title="Bold"
                   >
@@ -891,7 +1011,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                       handleApplyFormat('*');
                     }}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center italic font-serif text-sm transition-all cursor-pointer active:scale-95 ${
-                      isItalic ? 'bg-[#f0eee9] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]' : 'text-[#374151] dark:text-[#d4d4d8] hover:bg-[#f4f3ef] dark:hover:bg-[#27272a]'
+                      isItalic ? 'bg-[#e6e8ed] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]' : 'text-[#374151] dark:text-[#d4d4d8] hover:bg-[#eceef2] dark:hover:bg-[#27272a]'
                     }`}
                     title="Italic"
                   >
@@ -904,7 +1024,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                       handleApplyFormat('<u>', '</u>');
                     }}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center underline text-sm transition-all cursor-pointer active:scale-95 ${
-                      isUnderline ? 'bg-[#f0eee9] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]' : 'text-[#374151] dark:text-[#d4d4d8] hover:bg-[#f4f3ef] dark:hover:bg-[#27272a]'
+                      isUnderline ? 'bg-[#e6e8ed] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]' : 'text-[#374151] dark:text-[#d4d4d8] hover:bg-[#eceef2] dark:hover:bg-[#27272a]'
                     }`}
                     title="Underline"
                   >
@@ -917,7 +1037,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                       handleApplyFormat('~~');
                     }}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center line-through text-sm transition-all cursor-pointer active:scale-95 ${
-                      isStrikethrough ? 'bg-[#f0eee9] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]' : 'text-[#374151] dark:text-[#d4d4d8] hover:bg-[#f4f3ef] dark:hover:bg-[#27272a]'
+                      isStrikethrough ? 'bg-[#e6e8ed] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]' : 'text-[#374151] dark:text-[#d4d4d8] hover:bg-[#eceef2] dark:hover:bg-[#27272a]'
                     }`}
                     title="Strikethrough"
                   >
@@ -926,27 +1046,27 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 </div>
 
                 {/* Vertical Divider */}
-                <div className="w-px h-4 bg-[#e8e6df] dark:bg-[#27272a] mx-2" />
+                <div className="w-px h-4 bg-[#e2e4e9] dark:bg-[#27272a] mx-2" />
 
                 {/* List Buttons */}
                 <div className="flex items-center gap-0.5">
                   <button
                     onClick={handleApplyBullet}
-                    className="w-7 h-7 rounded-lg flex items-center justify-center text-[#374151] dark:text-[#d4d4d8] hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] transition-all cursor-pointer active:scale-95"
+                    className="w-7 h-7 rounded-lg flex items-center justify-center text-[#374151] dark:text-[#d4d4d8] hover:bg-[#eceef2] dark:hover:bg-[#27272a] transition-all cursor-pointer active:scale-95"
                     title="Bulleted List"
                   >
                     <List className="w-4 h-4" />
                   </button>
                   <button
                     onClick={handleApplyNumbering}
-                    className="w-7 h-7 rounded-lg flex items-center justify-center text-[#374151] dark:text-[#d4d4d8] hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] transition-all cursor-pointer active:scale-95"
+                    className="w-7 h-7 rounded-lg flex items-center justify-center text-[#374151] dark:text-[#d4d4d8] hover:bg-[#eceef2] dark:hover:bg-[#27272a] transition-all cursor-pointer active:scale-95"
                     title="Numbered List"
                   >
                     <ListOrdered className="w-4 h-4" />
                   </button>
                   <button
                     onClick={handleApplyChecklist}
-                    className="w-7 h-7 rounded-lg flex items-center justify-center text-[#374151] dark:text-[#d4d4d8] hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] transition-all cursor-pointer active:scale-95"
+                    className="w-7 h-7 rounded-lg flex items-center justify-center text-[#374151] dark:text-[#d4d4d8] hover:bg-[#eceef2] dark:hover:bg-[#27272a] transition-all cursor-pointer active:scale-95"
                     title="Task List"
                   >
                     <CheckSquare className="w-4 h-4" />
@@ -958,14 +1078,14 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <div className="flex items-center gap-1">
                 <button
                   onClick={() => setShowShortcutsModal(true)}
-                  className="w-7 h-7 rounded-lg flex items-center justify-center text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] transition-all cursor-pointer active:scale-95"
+                  className="w-7 h-7 rounded-lg flex items-center justify-center text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#27272a] transition-all cursor-pointer active:scale-95"
                   title="Keyboard Shortcuts"
                 >
                   <Keyboard className="w-4 h-4" />
                 </button>
                 <button
                   onClick={handleStartPrompterAction}
-                  className="w-7 h-7 rounded-lg flex items-center justify-center text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] transition-all cursor-pointer active:scale-95"
+                  className="w-7 h-7 rounded-lg flex items-center justify-center text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#27272a] transition-all cursor-pointer active:scale-95"
                   title="Fullscreen Prompter View"
                 >
                   <Maximize2 className="w-4 h-4" />
@@ -986,27 +1106,26 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   fontSize: `${settings.fontSize || 17}px`,
                   lineHeight: `${settings.lineHeight || 1.7}`,
                 }}
-                className="w-full flex-1 min-h-[380px] bg-transparent border-none outline-none resize-none text-[#27272a] dark:text-[#e4e4e7] font-normal leading-relaxed placeholder-[#9ca3af] dark:placeholder-[#52525b] selection:bg-[#eae8e1] dark:selection:bg-[#3f3f46] transition-colors"
+                className="w-full flex-1 min-h-[380px] bg-transparent border-none outline-none resize-none text-[#27272a] dark:text-[#e4e4e7] font-normal leading-relaxed placeholder-[#9ca3af] dark:placeholder-[#52525b] selection:bg-[#dbeafe] dark:selection:bg-[#3f3f46] transition-colors"
                 placeholder="Type your presentation script here..."
                 spellCheck={false}
               />
+            </div>
             </div>
           </div>
         )}
 
         {/* View B: Presets Gallery */}
         {activeNav === 'presets' && (
-          <div className="flex-1 p-10 overflow-y-auto max-w-4xl w-full mx-auto">
-            <h2 className="text-2xl font-bold tracking-tight text-[#18181b] dark:text-[#f4f4f5] mb-1">Prompter Presets</h2>
-            <p className="text-sm text-[#6b7280] dark:text-[#a1a1aa] mb-6">
-              Instant speed, typography, and sensitivity configurations tailored for different presentation formats.
-            </p>
+          <div className="flex-1 overflow-y-auto">
+            <div className="px-8 py-8 max-w-[680px] w-full mx-auto">
+            <h2 className="text-xl font-semibold tracking-tight text-[#18181b] dark:text-[#f4f4f5] mb-5">Presets</h2>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 gap-3.5">
               {[
                 {
                   name: 'Executive Keynote',
-                  desc: 'Paced cadence for high-impact announcements with voice sync.',
+                  desc: 'Measured pace with voice sync.',
                   wpm: 140,
                   fontSize: 20,
                   mode: 'voice',
@@ -1014,37 +1133,37 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 },
                 {
                   name: 'Fast Pitch / Demo',
-                  desc: 'Energetic delivery pace tailored for 3-minute product demos.',
+                  desc: 'Energetic pace for quick demos.',
                   wpm: 185,
-                  fontSize: 17,
+                  fontSize: 18,
                   mode: 'voice',
                   sens: 70,
                 },
                 {
-                  name: 'Natural Vlog / Creator',
-                  desc: 'Comfortable speaking rate with auto-pause on pauses.',
+                  name: 'Natural Creator',
+                  desc: 'Relaxed pacing with pause on silence.',
                   wpm: 160,
-                  fontSize: 18,
+                  fontSize: 19,
                   mode: 'voice',
                   sens: 65,
                 },
                 {
                   name: 'Steady Manual Scroll',
-                  desc: 'Continuous scroll with spotlighted active line for strict timing.',
+                  desc: 'Fixed auto-scroll for strict timing.',
                   wpm: 130,
-                  fontSize: 22,
+                  fontSize: 21,
                   mode: 'manual',
                   sens: 50,
                 },
               ].map((p, i) => (
                 <div
                   key={i}
-                  className="p-5 rounded-2xl border border-[#e8e6df] dark:border-[#27272a] bg-[#faf9f6] dark:bg-[#18181b] hover:bg-white dark:hover:bg-[#1f1f23] hover:shadow-md transition-all flex flex-col justify-between"
+                  className="p-5 rounded-2xl bg-[#f5f6f8] dark:bg-[#151517] hover:bg-[#eceef2] dark:hover:bg-[#1b1b1e] transition-colors flex flex-col justify-between"
                 >
                   <div>
-                    <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center justify-between mb-1.5">
                       <span className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">{p.name}</span>
-                      <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-[#f0eee9] dark:bg-[#27272a] text-[#374151] dark:text-[#d4d4d8]">
+                      <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white dark:bg-[#232327] text-[#374151] dark:text-[#d4d4d8]">
                         {p.wpm} WPM
                       </span>
                     </div>
@@ -1058,116 +1177,668 @@ export const EditorView: React.FC<EditorViewProps> = ({
                       updateSetting('voiceSensitivity', p.sens);
                       setActiveNav('script');
                     }}
-                    className="w-full py-2 bg-[#18181b] dark:bg-[#27272a] hover:bg-black dark:hover:bg-[#3f3f46] text-white text-xs font-medium rounded-xl transition-all cursor-pointer active:scale-[0.98]"
+                    className="w-full py-2 bg-[#2563eb] hover:bg-[#1d4ed8] dark:bg-sky-500 dark:hover:bg-sky-400 text-white text-xs font-medium rounded-xl transition-all cursor-pointer active:scale-[0.98]"
                   >
                     Apply Preset
                   </button>
                 </div>
               ))}
             </div>
+            </div>
           </div>
         )}
 
         {/* View C: App Settings */}
-        {activeNav === 'settings' && (
-          <div className="flex-1 p-10 overflow-y-auto max-w-4xl w-full mx-auto space-y-8">
-            <div>
-              <h2 className="text-2xl font-bold tracking-tight text-[#18181b] dark:text-[#f4f4f5] mb-1">Preferences</h2>
-              <p className="text-sm text-[#6b7280] dark:text-[#a1a1aa]">
-                Configure display targets, appearance, screen-capture protection, and speech recognition models.
-              </p>
+        {activeNav === 'settings' && (() => {
+          const notchWidth = settings.width || 560;
+          const notchHeight = settings.height || 152;
+          const previewScale = Math.min(1, previewStageWidth / notchWidth);
+          const scaledHeight = Math.round(notchHeight * previewScale) + 28;
+
+          return (
+          <div className="flex-1 overflow-y-auto">
+            <div className="px-8 py-8 max-w-[680px] w-full mx-auto space-y-5">
+            <h2 className="text-xl font-semibold tracking-tight text-[#18181b] dark:text-[#f4f4f5]">Settings</h2>
+
+            {/* Teleprompter Live Preview & Customization */}
+            <div className="p-5 rounded-2xl bg-[#f5f6f8] dark:bg-[#151517] space-y-4 transition-colors">
+              <div className="flex items-center justify-between gap-4">
+                <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Teleprompter</h3>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewResetKey((k) => k + 1)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#232327] text-xs font-medium text-[#374151] dark:text-[#d4d4d8] hover:bg-[#e6e8ed] dark:hover:bg-[#2c2c31] transition-colors cursor-pointer"
+                    title="Restart live preview"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Replay</span>
+                  </button>
+                  {window.electronAPI?.setPreviewOverlay && (
+                    <button
+                      type="button"
+                      onClick={handleToggleScreenPreview}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        isScreenPreviewActive
+                          ? 'bg-[#2563eb] hover:bg-[#1d4ed8] dark:bg-sky-500 dark:hover:bg-sky-400 text-white'
+                          : 'bg-white dark:bg-[#232327] text-[#374151] dark:text-[#d4d4d8] hover:bg-[#e6e8ed] dark:hover:bg-[#2c2c31]'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>{isScreenPreviewActive ? 'Hide Top Overlay' : 'Pin to Top'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Responsive Live Notch Stage with Real Windows 11 Wallpaper Backdrop */}
+              <div
+                ref={previewStageRef}
+                className="relative w-full rounded-xl overflow-visible flex justify-center items-start pt-0 px-3 z-20"
+                style={{
+                  height: `${scaledHeight}px`,
+                }}
+              >
+                <div className="absolute inset-0 rounded-xl overflow-hidden pointer-events-none">
+                  <img
+                    src={isDark ? wallpaperDark : wallpaperLight}
+                    alt=""
+                    className="w-full h-full object-cover object-top select-none transition-opacity duration-200"
+                  />
+                </div>
+                <div
+                  className="relative z-10"
+                  style={{
+                    width: `${notchWidth}px`,
+                    height: `${notchHeight}px`,
+                    transform: `scale(${previewScale})`,
+                    transformOrigin: 'top center',
+                  }}
+                >
+                  <DynamicIslandPrompter
+                    key={`settings-preview-${previewResetKey}`}
+                    script={script}
+                    settings={{ ...settings, playbackMode: 'manual' }}
+                    isPreview={true}
+                    initialPlaying={true}
+                    onUpdateSettings={(partial) => {
+                      const updated = { ...settings, ...partial };
+                      setSettings(updated);
+                      window.electronAPI?.updateSettings(partial);
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Compact Pill Control Toolbars */}
+              {(() => {
+                const fontOptions = [
+                  { id: 'plus-jakarta', label: 'Plus Jakarta', previewFont: "'Plus Jakarta Sans', sans-serif" },
+                  { id: 'geist', label: 'Geist', previewFont: "'Geist', sans-serif" },
+                  { id: 'inter', label: 'Inter', previewFont: "'Inter', sans-serif" },
+                  { id: 'system', label: 'System', previewFont: 'system-ui, sans-serif' },
+                ] as const;
+                const weightOptions = [
+                  { val: 400, label: 'Regular' },
+                  { val: 500, label: 'Medium' },
+                  { val: 600, label: 'Semibold' },
+                  { val: 700, label: 'Bold' },
+                ] as const;
+
+                const currentFontId = settings.fontFamily || 'plus-jakarta';
+                const currentFontLabel = fontOptions.find((f) => f.id === currentFontId)?.label || 'Plus Jakarta';
+                const activeWeight = (settings.fontWeight || 600) >= 700 ? 700 : (settings.fontWeight || 600);
+                const currentWeightLabel = weightOptions.find((w) => w.val === activeWeight)?.label || 'Semibold';
+                const transparencyPct = 100 - (settings.opacity ?? 96);
+
+                const sliderPopovers: Record<
+                  'size' | 'speed' | 'lineHeight' | 'width' | 'height' | 'opacity',
+                  {
+                    title: string;
+                    displayValue: string;
+                    min: number;
+                    max: number;
+                    step: number;
+                    value: number;
+                    presets: { label: string; value: number }[];
+                    onChange: (val: number) => void;
+                    alignRight?: boolean;
+                  }
+                > = {
+                  size: {
+                    title: 'Font Size',
+                    displayValue: `${settings.fontSize || 19}px`,
+                    min: 14,
+                    max: 28,
+                    step: 1,
+                    value: settings.fontSize || 19,
+                    presets: [
+                      { label: '16px', value: 16 },
+                      { label: '19px', value: 19 },
+                      { label: '22px', value: 22 },
+                      { label: '26px', value: 26 },
+                    ],
+                    onChange: (v) => updateSetting('fontSize', v),
+                  },
+                  speed: {
+                    title: 'Scroll Speed',
+                    displayValue: `${settings.speed || 185} WPM`,
+                    min: 60,
+                    max: 280,
+                    step: 5,
+                    value: settings.speed || 185,
+                    presets: [
+                      { label: '130', value: 130 },
+                      { label: '160', value: 160 },
+                      { label: '185', value: 185 },
+                      { label: '220', value: 220 },
+                    ],
+                    onChange: (v) => updateSetting('speed', v),
+                    alignRight: true,
+                  },
+                  lineHeight: {
+                    title: 'Line Height',
+                    displayValue: (settings.lineHeight || 1.45).toFixed(2),
+                    min: 1.25,
+                    max: 1.85,
+                    step: 0.05,
+                    value: settings.lineHeight || 1.45,
+                    presets: [
+                      { label: '1.30', value: 1.3 },
+                      { label: '1.45', value: 1.45 },
+                      { label: '1.60', value: 1.6 },
+                      { label: '1.75', value: 1.75 },
+                    ],
+                    onChange: (v) => updateSetting('lineHeight', v),
+                  },
+                  width: {
+                    title: 'Notch Width',
+                    displayValue: `${notchWidth}px`,
+                    min: 420,
+                    max: 760,
+                    step: 10,
+                    value: notchWidth,
+                    presets: [
+                      { label: '460', value: 460 },
+                      { label: '560', value: 560 },
+                      { label: '640', value: 640 },
+                      { label: '720', value: 720 },
+                    ],
+                    onChange: (v) => updateSetting('width', v),
+                  },
+                  height: {
+                    title: 'Notch Height',
+                    displayValue: `${notchHeight}px`,
+                    min: 120,
+                    max: 240,
+                    step: 4,
+                    value: notchHeight,
+                    presets: [
+                      { label: '128', value: 128 },
+                      { label: '152', value: 152 },
+                      { label: '180', value: 180 },
+                      { label: '216', value: 216 },
+                    ],
+                    onChange: (v) => updateSetting('height', v),
+                  },
+                  opacity: {
+                    title: 'Transparency',
+                    displayValue: `${transparencyPct}%`,
+                    min: 0,
+                    max: 75,
+                    step: 5,
+                    value: transparencyPct,
+                    presets: [
+                      { label: '0%', value: 0 },
+                      { label: '10%', value: 10 },
+                      { label: '25%', value: 25 },
+                      { label: '45%', value: 45 },
+                    ],
+                    onChange: (v) => updateSetting('opacity', 100 - v),
+                    alignRight: true,
+                  },
+                };
+
+                const renderSliderPopover = (
+                  key: 'size' | 'speed' | 'lineHeight' | 'width' | 'height' | 'opacity'
+                ) => {
+                  const cfg = sliderPopovers[key];
+                  return (
+                    <div
+                      className={`absolute top-full mt-2 w-56 rounded-2xl bg-white dark:bg-[#1e1e22] p-3.5 shadow-xl z-40 space-y-3 ${
+                        cfg.alignRight ? 'right-0' : 'left-0'
+                      }`}
+                      style={{
+                        boxShadow: isDark
+                          ? '0 14px 32px -6px rgba(0, 0, 0, 0.75)'
+                          : '0 12px 28px -6px rgba(15, 23, 42, 0.14)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between text-xs font-medium text-[#374151] dark:text-[#d4d4d8]">
+                        <span>{cfg.title}</span>
+                        <span className="font-mono text-[11px] font-semibold text-[#2563eb] dark:text-sky-400">
+                          {cfg.displayValue}
+                        </span>
+                      </div>
+                      <RangeSlider
+                        min={cfg.min}
+                        max={cfg.max}
+                        step={cfg.step}
+                        value={cfg.value}
+                        onChange={(e) => cfg.onChange(Number(e.target.value))}
+                        className="w-full cursor-pointer"
+                      />
+                      <div className="grid grid-cols-4 gap-1">
+                        {cfg.presets.map((preset) => {
+                          const selected = Math.abs(cfg.value - preset.value) < 0.001;
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => cfg.onChange(preset.value)}
+                              className={`py-1 rounded-lg text-[11px] font-mono transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-[#eff6ff] dark:bg-sky-500/20 text-[#2563eb] dark:text-sky-300 font-semibold'
+                                  : 'bg-[#f5f6f8] dark:bg-[#27272c] text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5]'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                };
+
+                return (
+                  <div ref={controlToolbarRef} className="space-y-2 pt-0.5">
+                    {/* Bar 1: Font, Weight, Size, Speed */}
+                    <div className="bg-white dark:bg-[#1d1d21] rounded-2xl p-1 grid grid-cols-4 items-center">
+                      {/* Font Pill */}
+                      <div className="relative flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => setOpenControlPopover(openControlPopover === 'font' ? null : 'font')}
+                          className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                            openControlPopover === 'font'
+                              ? 'bg-[#eff6ff] dark:bg-sky-500/15 text-[#2563eb] dark:text-sky-300'
+                              : 'text-[#27272a] dark:text-[#e4e4e7] hover:bg-[#f5f6f8] dark:hover:bg-[#26262b]'
+                          }`}
+                          title="Font family"
+                        >
+                          <CaseSensitive className="w-4 h-4 text-[#52525b] dark:text-[#a1a1aa] stroke-[1.75] shrink-0" />
+                          <span className="truncate">{currentFontLabel}</span>
+                          <ChevronDown className="w-3 h-3 text-[#9ca3af] shrink-0" />
+                        </button>
+                        {openControlPopover === 'font' && (
+                          <div
+                            className="absolute left-0 top-full mt-2 w-44 rounded-2xl bg-white dark:bg-[#1e1e22] p-1.5 shadow-xl z-40 space-y-0.5"
+                            style={{
+                              boxShadow: isDark
+                                ? '0 14px 32px -6px rgba(0, 0, 0, 0.75)'
+                                : '0 12px 28px -6px rgba(15, 23, 42, 0.14)',
+                            }}
+                          >
+                            {fontOptions.map((f) => {
+                              const selected = currentFontId === f.id;
+                              return (
+                                <button
+                                  key={f.id}
+                                  type="button"
+                                  onClick={() => {
+                                    updateSetting('fontFamily', f.id);
+                                    setOpenControlPopover(null);
+                                  }}
+                                  style={{ fontFamily: f.previewFont }}
+                                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-colors cursor-pointer ${
+                                    selected
+                                      ? 'bg-[#eff6ff] dark:bg-sky-500/15 text-[#2563eb] dark:text-sky-300 font-semibold'
+                                      : 'text-[#374151] dark:text-[#d4d4d8] hover:bg-[#f5f6f8] dark:hover:bg-[#27272c]'
+                                  }`}
+                                >
+                                  <span>{f.label}</span>
+                                  {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <div className="h-4 w-px bg-[#eaecf0] dark:bg-[#2c2c32] shrink-0" />
+                      </div>
+
+                      {/* Weight Pill */}
+                      <div className="relative flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => setOpenControlPopover(openControlPopover === 'weight' ? null : 'weight')}
+                          className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                            openControlPopover === 'weight'
+                              ? 'bg-[#eff6ff] dark:bg-sky-500/15 text-[#2563eb] dark:text-sky-300'
+                              : 'text-[#27272a] dark:text-[#e4e4e7] hover:bg-[#f5f6f8] dark:hover:bg-[#26262b]'
+                          }`}
+                          title="Font weight"
+                        >
+                          <Bold className="w-3.5 h-3.5 text-[#52525b] dark:text-[#a1a1aa] stroke-[2.2] shrink-0" />
+                          <span className="truncate">{currentWeightLabel}</span>
+                          <ChevronDown className="w-3 h-3 text-[#9ca3af] shrink-0" />
+                        </button>
+                        {openControlPopover === 'weight' && (
+                          <div
+                            className="absolute left-0 top-full mt-2 w-40 rounded-2xl bg-white dark:bg-[#1e1e22] p-1.5 shadow-xl z-40 space-y-0.5"
+                            style={{
+                              boxShadow: isDark
+                                ? '0 14px 32px -6px rgba(0, 0, 0, 0.75)'
+                                : '0 12px 28px -6px rgba(15, 23, 42, 0.14)',
+                            }}
+                          >
+                            {weightOptions.map((w) => {
+                              const selected = activeWeight === w.val;
+                              return (
+                                <button
+                                  key={w.val}
+                                  type="button"
+                                  onClick={() => {
+                                    updateSetting('fontWeight', w.val);
+                                    setOpenControlPopover(null);
+                                  }}
+                                  style={{ fontWeight: w.val }}
+                                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-colors cursor-pointer ${
+                                    selected
+                                      ? 'bg-[#eff6ff] dark:bg-sky-500/15 text-[#2563eb] dark:text-sky-300'
+                                      : 'text-[#374151] dark:text-[#d4d4d8] hover:bg-[#f5f6f8] dark:hover:bg-[#27272c]'
+                                  }`}
+                                >
+                                  <span>{w.label}</span>
+                                  {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <div className="h-4 w-px bg-[#eaecf0] dark:bg-[#2c2c32] shrink-0" />
+                      </div>
+
+                      {/* Size Pill */}
+                      <div className="relative flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => setOpenControlPopover(openControlPopover === 'size' ? null : 'size')}
+                          className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                            openControlPopover === 'size'
+                              ? 'bg-[#eff6ff] dark:bg-sky-500/15 text-[#2563eb] dark:text-sky-300'
+                              : 'text-[#27272a] dark:text-[#e4e4e7] hover:bg-[#f5f6f8] dark:hover:bg-[#26262b]'
+                          }`}
+                          title="Font size"
+                        >
+                          <ALargeSmall className="w-4 h-4 text-[#52525b] dark:text-[#a1a1aa] stroke-[1.75] shrink-0" />
+                          <span>{settings.fontSize || 19}px</span>
+                          <ChevronDown className="w-3 h-3 text-[#9ca3af] shrink-0" />
+                        </button>
+                        {openControlPopover === 'size' && renderSliderPopover('size')}
+                        <div className="h-4 w-px bg-[#eaecf0] dark:bg-[#2c2c32] shrink-0" />
+                      </div>
+
+                      {/* Speed Pill */}
+                      <div className="relative flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => setOpenControlPopover(openControlPopover === 'speed' ? null : 'speed')}
+                          className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                            openControlPopover === 'speed'
+                              ? 'bg-[#eff6ff] dark:bg-sky-500/15 text-[#2563eb] dark:text-sky-300'
+                              : 'text-[#27272a] dark:text-[#e4e4e7] hover:bg-[#f5f6f8] dark:hover:bg-[#26262b]'
+                          }`}
+                          title="Scroll speed"
+                        >
+                          <Timer className="w-3.5 h-3.5 text-[#52525b] dark:text-[#a1a1aa] stroke-[1.85] shrink-0" />
+                          <span className="truncate">{settings.speed || 185} WPM</span>
+                          <ChevronDown className="w-3 h-3 text-[#9ca3af] shrink-0" />
+                        </button>
+                        {openControlPopover === 'speed' && renderSliderPopover('speed')}
+                      </div>
+                    </div>
+
+                    {/* Bar 2: Align, Line Height, Width, Height, Transparency */}
+                    <div className="bg-white dark:bg-[#1d1d21] rounded-2xl p-1 grid grid-cols-5 items-center">
+                      {/* Align Pill */}
+                      {(() => {
+                        const alignOptions = [
+                          { id: 'left', label: 'Left', Icon: AlignLeft },
+                          { id: 'center', label: 'Center', Icon: AlignCenter },
+                          { id: 'right', label: 'Right', Icon: AlignRight },
+                        ] as const;
+                        const currentAlign = settings.textAlign || 'left';
+                        const activeAlignOpt =
+                          alignOptions.find((a) => a.id === currentAlign) || alignOptions[0];
+                        const ActiveAlignIcon = activeAlignOpt.Icon;
+
+                        return (
+                          <div className="relative flex items-center">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenControlPopover(openControlPopover === 'align' ? null : 'align')
+                              }
+                              className={`w-full flex items-center justify-center gap-1.5 px-2 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                                openControlPopover === 'align'
+                                  ? 'bg-[#eff6ff] dark:bg-sky-500/15 text-[#2563eb] dark:text-sky-300'
+                                  : 'text-[#27272a] dark:text-[#e4e4e7] hover:bg-[#f5f6f8] dark:hover:bg-[#26262b]'
+                              }`}
+                              title="Text alignment"
+                            >
+                              <ActiveAlignIcon className="w-3.5 h-3.5 text-[#52525b] dark:text-[#a1a1aa] stroke-[1.85] shrink-0" />
+                              <span>{activeAlignOpt.label}</span>
+                              <ChevronDown className="w-3 h-3 text-[#9ca3af] shrink-0" />
+                            </button>
+                            {openControlPopover === 'align' && (
+                              <div
+                                className="absolute left-0 top-full mt-2 w-36 rounded-2xl bg-white dark:bg-[#1e1e22] p-1.5 shadow-xl z-40 space-y-0.5"
+                                style={{
+                                  boxShadow: isDark
+                                    ? '0 14px 32px -6px rgba(0, 0, 0, 0.75)'
+                                    : '0 12px 28px -6px rgba(15, 23, 42, 0.14)',
+                                }}
+                              >
+                                {alignOptions.map((opt) => {
+                                  const selected = currentAlign === opt.id;
+                                  const IconComp = opt.Icon;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => {
+                                        updateSetting('textAlign', opt.id);
+                                        setOpenControlPopover(null);
+                                      }}
+                                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-colors cursor-pointer ${
+                                        selected
+                                          ? 'bg-[#eff6ff] dark:bg-sky-500/15 text-[#2563eb] dark:text-sky-300 font-semibold'
+                                          : 'text-[#374151] dark:text-[#d4d4d8] hover:bg-[#f5f6f8] dark:hover:bg-[#27272c]'
+                                      }`}
+                                    >
+                                      <span className="inline-flex items-center gap-2">
+                                        <IconComp className="w-3.5 h-3.5 shrink-0" />
+                                        <span>{opt.label}</span>
+                                      </span>
+                                      {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            <div className="h-4 w-px bg-[#eaecf0] dark:bg-[#2c2c32] shrink-0" />
+                          </div>
+                        );
+                      })()}
+
+                      {/* Line Height Pill */}
+                      <div className="relative flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => setOpenControlPopover(openControlPopover === 'lineHeight' ? null : 'lineHeight')}
+                          className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                            openControlPopover === 'lineHeight'
+                              ? 'bg-[#eff6ff] dark:bg-sky-500/15 text-[#2563eb] dark:text-sky-300'
+                              : 'text-[#27272a] dark:text-[#e4e4e7] hover:bg-[#f5f6f8] dark:hover:bg-[#26262b]'
+                          }`}
+                          title="Line height"
+                        >
+                          <UnfoldVertical className="w-3.5 h-3.5 text-[#52525b] dark:text-[#a1a1aa] stroke-[1.85] shrink-0" />
+                          <span>{(settings.lineHeight || 1.45).toFixed(2)}</span>
+                          <ChevronDown className="w-3 h-3 text-[#9ca3af] shrink-0" />
+                        </button>
+                        {openControlPopover === 'lineHeight' && renderSliderPopover('lineHeight')}
+                        <div className="h-4 w-px bg-[#eaecf0] dark:bg-[#2c2c32] shrink-0" />
+                      </div>
+
+                      {/* Width Pill */}
+                      <div className="relative flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => setOpenControlPopover(openControlPopover === 'width' ? null : 'width')}
+                          className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                            openControlPopover === 'width'
+                              ? 'bg-[#eff6ff] dark:bg-sky-500/15 text-[#2563eb] dark:text-sky-300'
+                              : 'text-[#27272a] dark:text-[#e4e4e7] hover:bg-[#f5f6f8] dark:hover:bg-[#26262b]'
+                          }`}
+                          title="Notch width"
+                        >
+                          <MoveHorizontal className="w-3.5 h-3.5 text-[#52525b] dark:text-[#a1a1aa] stroke-[1.85] shrink-0" />
+                          <span>{notchWidth}px</span>
+                          <ChevronDown className="w-3 h-3 text-[#9ca3af] shrink-0" />
+                        </button>
+                        {openControlPopover === 'width' && renderSliderPopover('width')}
+                        <div className="h-4 w-px bg-[#eaecf0] dark:bg-[#2c2c32] shrink-0" />
+                      </div>
+
+                      {/* Height Pill */}
+                      <div className="relative flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => setOpenControlPopover(openControlPopover === 'height' ? null : 'height')}
+                          className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                            openControlPopover === 'height'
+                              ? 'bg-[#eff6ff] dark:bg-sky-500/15 text-[#2563eb] dark:text-sky-300'
+                              : 'text-[#27272a] dark:text-[#e4e4e7] hover:bg-[#f5f6f8] dark:hover:bg-[#26262b]'
+                          }`}
+                          title="Notch height"
+                        >
+                          <MoveVertical className="w-3.5 h-3.5 text-[#52525b] dark:text-[#a1a1aa] stroke-[1.85] shrink-0" />
+                          <span>{notchHeight}px</span>
+                          <ChevronDown className="w-3 h-3 text-[#9ca3af] shrink-0" />
+                        </button>
+                        {openControlPopover === 'height' && renderSliderPopover('height')}
+                        <div className="h-4 w-px bg-[#eaecf0] dark:bg-[#2c2c32] shrink-0" />
+                      </div>
+
+                      {/* Transparency Pill */}
+                      <div className="relative flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => setOpenControlPopover(openControlPopover === 'opacity' ? null : 'opacity')}
+                          className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                            openControlPopover === 'opacity'
+                              ? 'bg-[#eff6ff] dark:bg-sky-500/15 text-[#2563eb] dark:text-sky-300'
+                              : 'text-[#27272a] dark:text-[#e4e4e7] hover:bg-[#f5f6f8] dark:hover:bg-[#26262b]'
+                          }`}
+                          title="Transparency"
+                        >
+                          <Blend className="w-3.5 h-3.5 text-[#52525b] dark:text-[#a1a1aa] stroke-[1.85] shrink-0" />
+                          <span>{transparencyPct}%</span>
+                          <ChevronDown className="w-3 h-3 text-[#9ca3af] shrink-0" />
+                        </button>
+                        {openControlPopover === 'opacity' && renderSliderPopover('opacity')}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
-            {/* Appearance Preference */}
-            <div className="p-5 rounded-2xl border border-[#e8e6df] dark:border-[#27272a] bg-[#faf9f6] dark:bg-[#18181b] flex items-center justify-between transition-colors">
-              <div>
-                <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Appearance Theme</h3>
-                <p className="text-xs text-[#6b7280] dark:text-[#a1a1aa] mt-1 max-w-lg">
-                  Switch between luminous clean light mode and deep obsidian dark mode for the app and notch.
-                </p>
-              </div>
-              <div className="flex items-center p-1 bg-[#f0eee9] dark:bg-[#27272a] rounded-xl border border-[#e8e6df] dark:border-zinc-700/60">
+            {/* Appearance Theme */}
+            <div className="p-5 rounded-2xl bg-[#f5f6f8] dark:bg-[#151517] flex items-center justify-between transition-colors">
+              <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Theme</h3>
+              <div className="flex items-center p-1 bg-[#e6e8ed] dark:bg-[#232327] rounded-xl">
                 <button
                   onClick={() => updateSetting('theme', 'light')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                     !isDark
                       ? 'bg-white text-[#18181b] shadow-xs'
-                      : 'text-[#6b7280] hover:text-[#18181b]'
+                      : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5]'
                   }`}
                 >
-                  <Sun className="w-3.5 h-3.5 text-amber-500" />
+                  <Sun className="w-3.5 h-3.5 stroke-[1.9]" />
                   <span>Light</span>
                 </button>
                 <button
                   onClick={() => updateSetting('theme', 'dark')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                     isDark
-                      ? 'bg-[#18181b] text-white shadow-xs'
-                      : 'text-[#6b7280] hover:text-[#18181b]'
+                      ? 'bg-[#323238] text-white shadow-xs'
+                      : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5]'
                   }`}
                 >
-                  <Moon className="w-3.5 h-3.5 text-sky-400" />
+                  <Moon className="w-3.5 h-3.5 stroke-[1.9]" />
                   <span>Dark</span>
                 </button>
               </div>
             </div>
 
             {/* Target Display */}
-            <div className="p-5 rounded-2xl border border-[#e8e6df] dark:border-[#27272a] bg-[#faf9f6] dark:bg-[#18181b] space-y-4 transition-colors">
-              <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Display Output</h3>
-              <p className="text-xs text-[#6b7280] dark:text-[#a1a1aa]">
-                Choose which monitor the Dynamic Island notch docks onto:
-              </p>
-              <div className="space-y-2">
+            <div className="p-5 rounded-2xl bg-[#f5f6f8] dark:bg-[#151517] space-y-3 transition-colors">
+              <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Display</h3>
+              <div className="space-y-1.5">
                 {displays.length > 0 ? (
-                  displays.map((disp) => (
-                    <label
-                      key={disp.id}
-                      className={`flex items-center justify-between p-3 rounded-xl border text-xs cursor-pointer transition-colors ${
-                        settings.displayId === disp.id || (settings.displayId === -1 && disp.isPrimary)
-                          ? 'border-[#18181b] dark:border-sky-500 bg-white dark:bg-[#121214] font-medium'
-                          : 'border-[#e8e6df] dark:border-[#27272a] hover:bg-white dark:hover:bg-[#121214] text-[#6b7280] dark:text-[#a1a1aa]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="radio"
-                          name="display"
-                          checked={
-                            settings.displayId === disp.id || (settings.displayId === -1 && disp.isPrimary)
-                          }
-                          onChange={() => updateSetting('displayId', disp.id)}
-                          className="accent-[#18181b] dark:accent-sky-500"
-                        />
-                        <span className="text-[#18181b] dark:text-[#f4f4f5]">{disp.label}</span>
-                      </div>
-                      <span className="text-[11px] text-[#9ca3af] dark:text-[#71717a]">
-                        {disp.bounds.width}x{disp.bounds.height}
-                      </span>
-                    </label>
-                  ))
+                  displays.map((disp) => {
+                    const selected = settings.displayId === disp.id || (settings.displayId === -1 && disp.isPrimary);
+                    return (
+                      <label
+                        key={disp.id}
+                        className={`flex items-center justify-between p-3 rounded-xl text-xs cursor-pointer transition-colors ${
+                          selected
+                            ? 'bg-white dark:bg-[#232327] font-medium text-[#18181b] dark:text-[#f4f4f5]'
+                            : 'hover:bg-white/60 dark:hover:bg-[#1e1e22] text-[#6b7280] dark:text-[#a1a1aa]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="radio"
+                            name="display"
+                            checked={selected}
+                            onChange={() => updateSetting('displayId', disp.id)}
+                            className="accent-[#2563eb] dark:accent-sky-500"
+                          />
+                          <span className="text-[#18181b] dark:text-[#f4f4f5]">{disp.label}</span>
+                        </div>
+                        <span className="text-[11px] font-mono text-[#9ca3af] dark:text-[#71717a]">
+                          {disp.bounds.width}×{disp.bounds.height}
+                        </span>
+                      </label>
+                    );
+                  })
                 ) : (
-                  <div className="text-xs text-[#9ca3af] dark:text-[#71717a]">Primary System Display (Docked to top edge)</div>
+                  <div className="text-xs text-[#9ca3af] dark:text-[#71717a]">Primary Display</div>
                 )}
               </div>
             </div>
 
-            {/* Windows Privacy & Capture Protection */}
-            <div className="p-5 rounded-2xl border border-[#e8e6df] dark:border-[#27272a] bg-[#faf9f6] dark:bg-[#18181b] flex items-center justify-between transition-colors">
+            {/* Privacy Capture Exclusion */}
+            <div className="p-5 rounded-2xl bg-[#f5f6f8] dark:bg-[#151517] flex items-center justify-between transition-colors">
               <div>
-                <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Capture Exclusion (WDA_EXCLUDEFROMCAPTURE)</h3>
-                <p className="text-xs text-[#6b7280] dark:text-[#a1a1aa] mt-1 max-w-lg">
-                  Hides the teleprompter completely from Zoom, Teams, OBS, and screen recordings via native Windows API.
+                <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Hide from Screen Capture</h3>
+                <p className="text-xs text-[#6b7280] dark:text-[#a1a1aa] mt-0.5">
+                  Invisible in screen shares, Zoom, and OBS recordings.
                 </p>
               </div>
               <div
                 onClick={() => handleCaptureToggle(!settings.captureExclusion)}
                 className={`w-10 h-6 rounded-full transition-colors cursor-pointer relative shrink-0 ${
-                  settings.captureExclusion ? 'bg-[#18181b] dark:bg-sky-500' : 'bg-zinc-200 dark:bg-zinc-700'
+                  settings.captureExclusion ? 'bg-[#2563eb] dark:bg-sky-500' : 'bg-zinc-300 dark:bg-zinc-700'
                 }`}
               >
                 <div
-                  className={`w-5 h-5 bg-white rounded-full absolute top-0.5 transition-transform shadow-xs ${
+                  className={`w-5 h-5 bg-white rounded-full absolute top-0.5 transition-transform ${
                     settings.captureExclusion ? 'translate-x-4.5' : 'translate-x-0.5'
                   }`}
                 />
@@ -1175,20 +1846,59 @@ export const EditorView: React.FC<EditorViewProps> = ({
             </div>
 
             {/* Whisper Status */}
-            <div className="p-5 rounded-2xl border border-[#e8e6df] dark:border-[#27272a] bg-[#faf9f6] dark:bg-[#18181b] space-y-2 transition-colors">
-              <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Whisper Speech Recognition Model</h3>
-              <p className="text-xs text-[#6b7280] dark:text-[#a1a1aa]">
-                Status: {whisperStatus?.modelLoaded ? 'Whisper Tiny.en (~180ms Real-Time Inference) Loaded & Active' : 'Embedded Hybrid VAD & Whisper Fallback Active'}
-              </p>
+            <div className="p-5 rounded-2xl bg-[#f5f6f8] dark:bg-[#151517] flex items-center justify-between gap-4 transition-colors">
+              <div>
+                <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Voice Model</h3>
+                <p className="text-xs text-[#6b7280] dark:text-[#a1a1aa] mt-0.5">
+                  {whisperStatus?.running
+                    ? 'Whisper Tiny.en loaded and ready.'
+                    : whisperStatus?.available
+                      ? 'Unloaded on startup for speed.'
+                      : 'Voice model files not found.'}
+                </p>
+                {whisperLoadError && (
+                  <p className="text-[11px] text-red-500 mt-0.5">{whisperLoadError}</p>
+                )}
+              </div>
+              {whisperStatus?.running ? (
+                <button
+                  type="button"
+                  onClick={handleUnloadWhisperModel}
+                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#232327] text-xs font-medium text-[#374151] dark:text-[#d4d4d8] hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer shrink-0"
+                >
+                  Unload
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleLoadWhisperModel}
+                  disabled={isLoadingWhisper}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#2563eb] dark:bg-sky-500 text-white text-xs font-medium hover:bg-[#1d4ed8] dark:hover:bg-sky-400 disabled:opacity-60 transition-colors cursor-pointer shrink-0"
+                >
+                  {isLoadingWhisper ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Loading...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Cpu className="w-3.5 h-3.5" />
+                      <span>Load Model</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
             </div>
           </div>
-        )}
+          );
+        })()}
       </main>
 
       {/* =========================================================================
           RIGHT SIDEBAR (Voice Follow Settings, Start Teleprompter CTA, VU Meter, Shortcuts)
           ========================================================================= */}
-      <aside className="w-[340px] shrink-0 bg-[#fcfcfb] dark:bg-[#121214] border-l border-[#f0eee9] dark:border-[#27272a] flex flex-col justify-between p-6 pt-3.5 select-none overflow-y-auto transition-colors duration-200">
+      <aside className="w-[340px] shrink-0 bg-[#f5f6f8] dark:bg-[#111113] flex flex-col justify-between p-6 pt-3.5 select-none overflow-y-auto transition-colors duration-200">
         <div className="space-y-4">
           {/* Top Custom Window Titlebar Controls */}
           <div
@@ -1199,7 +1909,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
               {/* Minimize */}
               <button
                 onClick={() => window.electronAPI?.minimizeWindow()}
-                className="w-8 h-7 flex items-center justify-center rounded-md text-[#71717a] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#f0eee9] dark:hover:bg-[#1f1f23] transition-colors cursor-pointer"
+                className="w-8 h-7 flex items-center justify-center rounded-md text-[#71717a] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#e6e8ed] dark:hover:bg-[#1f1f23] transition-colors cursor-pointer"
                 title="Minimize"
               >
                 <Minus className="w-3.5 h-3.5 stroke-[1.8]" />
@@ -1208,7 +1918,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
               {/* Maximize / Restore */}
               <button
                 onClick={handleToggleMaximize}
-                className="w-8 h-7 flex items-center justify-center rounded-md text-[#71717a] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#f0eee9] dark:hover:bg-[#1f1f23] transition-colors cursor-pointer"
+                className="w-8 h-7 flex items-center justify-center rounded-md text-[#71717a] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#e6e8ed] dark:hover:bg-[#1f1f23] transition-colors cursor-pointer"
                 title={isMaximized ? 'Restore' : 'Maximize'}
               >
                 {isMaximized ? (
@@ -1232,35 +1942,29 @@ export const EditorView: React.FC<EditorViewProps> = ({
           {/* 1. Hero Start Teleprompter Button */}
           <button
             onClick={handleStartPrompterAction}
-            className={`w-full rounded-2xl py-3.5 px-4 flex items-center justify-between shadow-xs hover:shadow-md transition-all cursor-pointer active:scale-[0.985] ${
+            className={`w-full rounded-2xl py-3.5 px-4 flex items-center justify-between transition-colors cursor-pointer active:scale-[0.985] ${
               isDark
-                ? 'bg-white hover:bg-zinc-100 text-[#18181b]'
-                : 'bg-[#18181b] hover:bg-black text-white'
+                ? 'bg-sky-500 hover:bg-sky-400 text-white'
+                : 'bg-[#2563eb] hover:bg-[#1d4ed8] text-white'
             }`}
           >
             <div className="flex items-center gap-2.5">
               <Play className="w-4 h-4 fill-current stroke-[2]" />
               <span className="font-medium text-[14px] tracking-tight">Start Teleprompter</span>
             </div>
-            <span
-              className={`font-mono text-[11px] px-2 py-0.5 rounded-md font-medium border ${
-                isDark
-                  ? 'bg-zinc-100 text-[#18181b] border-zinc-300'
-                  : 'bg-[#27272a] text-[#d4d4d8] border-zinc-700/60'
-              }`}
-            >
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded-md font-medium bg-white/15 text-white">
               Space
             </span>
           </button>
 
           {/* 2. Mode Selector: Segmented Control [Manual | Voice Follow] */}
-          <div className="bg-[#f0eee9] dark:bg-[#1c1c1f] p-1 rounded-2xl flex gap-1 border border-[#e8e6df] dark:border-[#27272a] transition-colors">
+          <div className="bg-[#e6e8ed] dark:bg-[#1c1c1f] p-1 rounded-2xl flex gap-1 transition-colors">
             {/* Manual Button */}
             <button
               onClick={() => updateSetting('playbackMode', 'manual')}
-              className={`flex-1 py-2 text-xs font-medium rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98] ${
+              className={`flex-1 py-2 text-xs font-medium rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer active:scale-[0.98] ${
                 settings.playbackMode === 'manual'
-                  ? 'bg-white dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5] shadow-xs'
+                  ? 'bg-white dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
                   : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5]'
               }`}
             >
@@ -1271,9 +1975,9 @@ export const EditorView: React.FC<EditorViewProps> = ({
             {/* Voice Follow Button */}
             <button
               onClick={() => updateSetting('playbackMode', 'voice')}
-              className={`flex-1 py-2 text-xs font-medium rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98] ${
+              className={`flex-1 py-2 text-xs font-medium rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer active:scale-[0.98] ${
                 settings.playbackMode === 'voice'
-                  ? 'bg-white dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5] shadow-xs'
+                  ? 'bg-white dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
                   : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5]'
               }`}
             >
@@ -1282,95 +1986,153 @@ export const EditorView: React.FC<EditorViewProps> = ({
             </button>
           </div>
 
-          {/* 3. Microphone Selector with Cutoff Control */}
-          <div className="relative">
-            <div className="flex items-center justify-between py-0.5">
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => updateSetting('micEnabled', !settings.micEnabled)}
-                  className={`flex items-center gap-1.5 px-1 py-0.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    settings.micEnabled
-                      ? 'text-[#18181b] dark:text-[#f4f4f5]'
-                      : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-600 dark:hover:text-zinc-400'
-                  }`}
-                  title={settings.micEnabled ? 'Click to cut off microphone' : 'Click to enable microphone'}
-                >
-                  {settings.micEnabled ? (
-                    <Mic className="w-4 h-4 stroke-[1.9] text-blue-600 dark:text-sky-400" />
-                  ) : (
-                    <MicOff className="w-4 h-4 stroke-[1.8] text-zinc-400 dark:text-zinc-500" />
-                  )}
-                  <span>Microphone</span>
-                </button>
-              </div>
-
-              {/* Device Selector & Hardware Cutoff Switch */}
-              <div className="flex items-center gap-2">
-                {/* Microphone Dropdown Button */}
-                <button
-                  onClick={() => setShowMicMenu(!showMicMenu)}
-                  className="flex items-center gap-1 text-xs text-[#374151] dark:text-[#d4d4d8] hover:text-[#18181b] dark:hover:text-[#f4f4f5] cursor-pointer transition-colors"
-                >
-                  <span className="truncate max-w-[110px]">{selectedMicName}</span>
-                  <ChevronDown className="w-3.5 h-3.5 text-[#6b7280] dark:text-[#a1a1aa]" />
-                </button>
-
-                {/* Instant Cutoff Switch */}
-                <div
-                  onClick={() => updateSetting('micEnabled', !settings.micEnabled)}
-                  className={`w-9 h-5 rounded-full transition-colors cursor-pointer relative shrink-0 ${
-                    settings.micEnabled ? 'bg-[#18181b] dark:bg-sky-500' : 'bg-zinc-200 dark:bg-zinc-700'
-                  }`}
-                  title={settings.micEnabled ? 'Microphone Active (Click to cut off)' : 'Microphone Cut Off (Clean background audio)'}
-                >
-                  <div
-                    className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-transform shadow-xs ${
-                      settings.micEnabled ? 'translate-x-4.5' : 'translate-x-0.5'
-                    }`}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Microphone Menu */}
-            {showMicMenu && (
-              <div className="absolute right-0 top-7 w-60 bg-white dark:bg-[#1c1c1f] rounded-xl shadow-lg border border-[#e5e5e0] dark:border-[#2e2e32] py-1 z-50 text-xs text-[#374151] dark:text-[#d4d4d8]">
-                {microphones.length > 0 ? (
-                  microphones.map((m) => (
+          {/* 3 & 4. Microphone Selector & VU Meter (Only shown in Voice Follow mode) */}
+          {settings.playbackMode === 'voice' && (
+            <>
+              <div className="relative">
+                <div className="flex items-center justify-between py-0.5">
+                  <div className="flex items-center gap-2">
                     <button
-                      key={m.deviceId}
-                      onClick={() => {
-                        updateSetting('audioDeviceId', m.deviceId);
-                        setShowMicMenu(false);
-                      }}
-                      className={`w-full text-left px-3 py-1.5 hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] truncate cursor-pointer transition-colors ${
-                        settings.audioDeviceId === m.deviceId ? 'font-bold bg-[#f0eee9] dark:bg-[#27272a]' : ''
+                      onClick={() => updateSetting('micEnabled', !settings.micEnabled)}
+                      className={`flex items-center gap-1.5 px-1 py-0.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        settings.micEnabled
+                          ? 'text-[#18181b] dark:text-[#f4f4f5]'
+                          : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-600 dark:hover:text-zinc-400'
                       }`}
+                      title={settings.micEnabled ? 'Click to cut off microphone' : 'Click to enable microphone'}
                     >
-                      {m.label || `Microphone (${m.deviceId.slice(0, 8)})`}
+                      {settings.micEnabled ? (
+                        <Mic className="w-4 h-4 stroke-[1.9] text-blue-600 dark:text-sky-400" />
+                      ) : (
+                        <MicOff className="w-4 h-4 stroke-[1.8] text-zinc-400 dark:text-zinc-500" />
+                      )}
+                      <span>Microphone</span>
                     </button>
-                  ))
-                ) : (
-                  <div className="px-3 py-1.5 text-xs text-[#9ca3af] dark:text-[#71717a]">Default (Realtek Audio)</div>
+                  </div>
+
+                  {/* Device Selector & Hardware Cutoff Switch */}
+                  <div className="flex items-center gap-2">
+                    {/* Microphone Dropdown Button */}
+                    <button
+                      onClick={() => setShowMicMenu(!showMicMenu)}
+                      className="flex items-center gap-1 text-xs text-[#374151] dark:text-[#d4d4d8] hover:text-[#18181b] dark:hover:text-[#f4f4f5] cursor-pointer transition-colors"
+                    >
+                      <span className="truncate max-w-[110px]">{selectedMicName}</span>
+                      <ChevronDown className="w-3.5 h-3.5 text-[#6b7280] dark:text-[#a1a1aa]" />
+                    </button>
+
+                    {/* Instant Cutoff Switch */}
+                    <div
+                      onClick={() => updateSetting('micEnabled', !settings.micEnabled)}
+                      className={`w-9 h-5 rounded-full transition-colors cursor-pointer relative shrink-0 ${
+                        settings.micEnabled ? 'bg-[#2563eb] dark:bg-sky-500' : 'bg-zinc-200 dark:bg-zinc-700'
+                      }`}
+                      title={settings.micEnabled ? 'Microphone Active (Click to cut off)' : 'Microphone Cut Off (Clean background audio)'}
+                    >
+                      <div
+                        className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-transform shadow-xs ${
+                          settings.micEnabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Microphone Menu */}
+                {showMicMenu && (
+                  <div className="absolute right-0 top-7 w-60 bg-white dark:bg-[#1c1c1f] rounded-xl shadow-lg py-1 z-50 text-xs text-[#374151] dark:text-[#d4d4d8]">
+                    {microphones.length > 0 ? (
+                      microphones.map((m) => (
+                        <button
+                          key={m.deviceId}
+                          onClick={() => {
+                            updateSetting('audioDeviceId', m.deviceId);
+                            setShowMicMenu(false);
+                          }}
+                          className={`w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] truncate cursor-pointer transition-colors ${
+                            settings.audioDeviceId === m.deviceId ? 'font-bold bg-[#e6e8ed] dark:bg-[#27272a]' : ''
+                          }`}
+                        >
+                          {m.label || `Microphone (${m.deviceId.slice(0, 8)})`}
+                        </button>
+                      ))
+                    ) : (
+                      <div className="px-3 py-1.5 text-xs text-[#9ca3af] dark:text-[#71717a]">Default (Realtek Audio)</div>
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-          </div>
 
-          {/* 4. Segmented VU Meter (32 vertical rounded dashes) */}
-          <div className="w-full flex items-center justify-between gap-[3px] py-1">
-            {Array.from({ length: totalBars }).map((_, idx) => {
-              const isLit = idx < activeBarsCount;
-              return (
-                <div
-                  key={idx}
-                  className={`flex-1 h-3.5 rounded-full transition-colors duration-150 ${
-                    isLit ? 'bg-[#22c55e]' : 'bg-[#e5e7eb] dark:bg-[#27272a]'
-                  }`}
-                />
-              );
-            })}
-          </div>
+              {/* 4. Segmented VU Meter (32 vertical rounded dashes, ref-driven for zero lag) */}
+              <div className="w-full flex items-center justify-between gap-[3px] py-1">
+                {Array.from({ length: totalBars }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    ref={(el) => {
+                      vuBarRefs.current[idx] = el;
+                    }}
+                    style={{ backgroundColor: isDark ? '#27272a' : '#e5e7eb' }}
+                    className="flex-1 h-3.5 rounded-full transition-colors duration-75"
+                  />
+                ))}
+              </div>
+
+              {/* On-Demand Whisper Voice Model Loader */}
+              <div className="p-3 rounded-xl bg-[#eaecf0] dark:bg-[#18181b] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      whisperStatus?.running
+                        ? 'bg-[#22c55e]'
+                        : isLoadingWhisper
+                          ? 'bg-amber-400 animate-pulse'
+                          : 'bg-zinc-400 dark:bg-zinc-600'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-medium text-[#18181b] dark:text-[#f4f4f5] truncate">
+                      {whisperStatus?.running
+                        ? 'Voice Model Ready'
+                        : isLoadingWhisper
+                          ? 'Loading Model...'
+                          : 'Voice Model Unloaded'}
+                    </div>
+                    {whisperLoadError && (
+                      <div className="text-[10px] text-red-500 truncate">{whisperLoadError}</div>
+                    )}
+                  </div>
+                </div>
+                {whisperStatus?.running ? (
+                  <button
+                    type="button"
+                    onClick={handleUnloadWhisperModel}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#232327] text-[11px] font-medium text-[#6b7280] dark:text-[#a1a1aa] hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer shrink-0"
+                  >
+                    Unload
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleLoadWhisperModel}
+                    disabled={isLoadingWhisper}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#2563eb] dark:bg-sky-500 text-white text-[11px] font-medium hover:bg-[#1d4ed8] dark:hover:bg-sky-400 disabled:opacity-60 transition-colors cursor-pointer shrink-0"
+                  >
+                    {isLoadingWhisper ? (
+                      <>
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        <span>Loading</span>
+                      </>
+                    ) : (
+                      <>
+                        <Cpu className="w-3 h-3" />
+                        <span>Load Model</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
 
           {/* 5. Voice Follow Settings (Or Manual Scroll Settings when in Manual mode) */}
           {settings.playbackMode === 'voice' ? (
@@ -1385,13 +2147,12 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   <span>Match Sensitivity</span>
                   <span>{settings.voiceSensitivity || 70}%</span>
                 </div>
-                <input
-                  type="range"
-                  min="10"
-                  max="100"
+                <RangeSlider
+                  min={10}
+                  max={100}
                   value={settings.voiceSensitivity || 70}
                   onChange={(e) => updateSetting('voiceSensitivity', Number(e.target.value))}
-                  className="w-full cursor-pointer accent-[#18181b] dark:accent-sky-400"
+                  className="w-full cursor-pointer"
                 />
               </div>
 
@@ -1401,37 +2162,30 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   <span>Update Speed</span>
                   <span>{settings.updateSpeed || 300} ms</span>
                 </div>
-                <input
-                  type="range"
-                  min="100"
-                  max="1000"
-                  step="50"
+                <RangeSlider
+                  min={100}
+                  max={1000}
+                  step={50}
                   value={settings.updateSpeed || 300}
                   onChange={(e) => updateSetting('updateSpeed', Number(e.target.value))}
-                  className="w-full cursor-pointer accent-[#18181b] dark:accent-sky-400"
+                  className="w-full cursor-pointer"
                 />
               </div>
 
               {/* Reading Lead (Words Ahead) */}
               <div>
-                <div className="flex items-center justify-between text-xs font-medium text-[#374151] dark:text-[#d4d4d8] mb-1">
-                  <span>Reading Lead (Words Ahead)</span>
-                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">+{settings.leadWords ?? 3} words</span>
+                <div className="flex items-center justify-between text-xs font-medium text-[#374151] dark:text-[#d4d4d8] mb-1.5">
+                  <span>Reading Lead</span>
+                  <span className="font-mono text-[11px] text-[#6b7280] dark:text-[#a1a1aa]">+{settings.leadWords ?? 3} words</span>
                 </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="6"
-                  step="1"
+                <RangeSlider
+                  min={0}
+                  max={6}
+                  step={1}
                   value={settings.leadWords ?? 3}
                   onChange={(e) => updateSetting('leadWords', Number(e.target.value))}
-                  className="w-full cursor-pointer accent-[#18181b] dark:accent-sky-400"
+                  className="w-full cursor-pointer"
                 />
-                <div className="flex justify-between text-[10px] text-[#9ca3af] dark:text-[#71717a] mt-0.5">
-                  <span>Exact (0)</span>
-                  <span className="text-zinc-600 dark:text-zinc-400 font-medium">3 words (Recommended)</span>
-                  <span>Fast (6)</span>
-                </div>
               </div>
 
               {/* Auto skip ahead Switch */}
@@ -1443,7 +2197,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 <div
                   onClick={() => updateSetting('autoSkipAhead', !settings.autoSkipAhead)}
                   className={`w-9 h-5 rounded-full transition-colors cursor-pointer relative ${
-                    settings.autoSkipAhead !== false ? 'bg-[#18181b] dark:bg-sky-500' : 'bg-zinc-200 dark:bg-zinc-700'
+                    settings.autoSkipAhead !== false ? 'bg-[#2563eb] dark:bg-sky-500' : 'bg-zinc-200 dark:bg-zinc-700'
                   }`}
                 >
                   <div
@@ -1463,7 +2217,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 <div
                   onClick={() => updateSetting('pauseOnSilence', !settings.pauseOnSilence)}
                   className={`w-9 h-5 rounded-full transition-colors cursor-pointer relative ${
-                    settings.pauseOnSilence !== false ? 'bg-[#18181b] dark:bg-sky-500' : 'bg-zinc-200 dark:bg-zinc-700'
+                    settings.pauseOnSilence !== false ? 'bg-[#2563eb] dark:bg-sky-500' : 'bg-zinc-200 dark:bg-zinc-700'
                   }`}
                 >
                   <div
@@ -1487,14 +2241,13 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   <span>Scroll Speed</span>
                   <span>{settings.speed || 185} WPM</span>
                 </div>
-                <input
-                  type="range"
-                  min="60"
-                  max="280"
-                  step="5"
+                <RangeSlider
+                  min={60}
+                  max={280}
+                  step={5}
                   value={settings.speed || 185}
                   onChange={(e) => updateSetting('speed', Number(e.target.value))}
-                  className="w-full cursor-pointer accent-[#18181b] dark:accent-sky-400"
+                  className="w-full cursor-pointer"
                 />
               </div>
 
@@ -1507,7 +2260,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 <div
                   onClick={() => updateSetting('highlightActiveLine', !settings.highlightActiveLine)}
                   className={`w-9 h-5 rounded-full transition-colors cursor-pointer relative ${
-                    settings.highlightActiveLine ? 'bg-[#18181b] dark:bg-sky-500' : 'bg-zinc-200 dark:bg-zinc-700'
+                    settings.highlightActiveLine ? 'bg-[#2563eb] dark:bg-sky-500' : 'bg-zinc-200 dark:bg-zinc-700'
                   }`}
                 >
                   <div
@@ -1519,10 +2272,31 @@ export const EditorView: React.FC<EditorViewProps> = ({
               </div>
             </div>
           )}
+
+          {/* 6. Notch Appearance & Transparency Slider */}
+          <div className="pt-3 space-y-2">
+            <div className="flex items-center justify-between text-xs font-medium text-[#374151] dark:text-[#d4d4d8]">
+              <div className="flex items-center gap-1.5">
+                <Sliders className="w-3.5 h-3.5 text-[#6b7280] dark:text-[#a1a1aa] stroke-[1.8]" />
+                <span>Transparency</span>
+              </div>
+              <span className="font-mono text-[11px] font-semibold text-[#18181b] dark:text-[#f4f4f5]">
+                {100 - (settings.opacity ?? 96)}%
+              </span>
+            </div>
+            <RangeSlider
+              min={0}
+              max={75}
+              step={5}
+              value={100 - (settings.opacity ?? 96)}
+              onChange={(e) => updateSetting('opacity', 100 - Number(e.target.value))}
+              className="w-full cursor-pointer"
+            />
+          </div>
         </div>
 
-        {/* 6. Bottom Shortcuts Card */}
-        <div className="bg-[#faf9f6] dark:bg-[#18181b] border border-[#f0eee9] dark:border-[#27272a] rounded-2xl p-4 mt-6 space-y-3 transition-colors">
+        {/* 7. Bottom Shortcuts Card */}
+        <div className="bg-[#eaecf0] dark:bg-[#18181b] rounded-2xl p-4 mt-6 space-y-3 transition-colors">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-[#18181b] dark:text-[#f4f4f5]">
             <Zap className="w-3.5 h-3.5 fill-[#18181b] dark:fill-[#f4f4f5] text-[#18181b] dark:text-[#f4f4f5]" />
             <span>Shortcuts</span>
@@ -1530,28 +2304,28 @@ export const EditorView: React.FC<EditorViewProps> = ({
 
           <div className="space-y-2 text-xs">
             <div className="flex items-center justify-between">
-              <span className="bg-[#f0eee9] dark:bg-[#27272a] border border-[#e5e3dc] dark:border-[#3f3f46] text-[#374151] dark:text-[#d4d4d8] font-mono text-[11px] font-medium px-2 py-0.5 rounded-md min-w-[28px] text-center">
+              <span className="bg-white dark:bg-[#232327] text-[#374151] dark:text-[#d4d4d8] font-mono text-[11px] font-medium px-2 py-0.5 rounded-md min-w-[28px] text-center">
                 Space
               </span>
               <span className="text-[#6b7280] dark:text-[#a1a1aa]">Play / Pause</span>
             </div>
 
             <div className="flex items-center justify-between">
-              <span className="bg-[#f0eee9] dark:bg-[#27272a] border border-[#e5e3dc] dark:border-[#3f3f46] text-[#374151] dark:text-[#d4d4d8] font-mono text-[11px] font-medium px-2 py-0.5 rounded-md min-w-[28px] text-center">
+              <span className="bg-white dark:bg-[#232327] text-[#374151] dark:text-[#d4d4d8] font-mono text-[11px] font-medium px-2 py-0.5 rounded-md min-w-[28px] text-center">
                 ↑
               </span>
               <span className="text-[#6b7280] dark:text-[#a1a1aa]">Faster</span>
             </div>
 
             <div className="flex items-center justify-between">
-              <span className="bg-[#f0eee9] dark:bg-[#27272a] border border-[#e5e3dc] dark:border-[#3f3f46] text-[#374151] dark:text-[#d4d4d8] font-mono text-[11px] font-medium px-2 py-0.5 rounded-md min-w-[28px] text-center">
+              <span className="bg-white dark:bg-[#232327] text-[#374151] dark:text-[#d4d4d8] font-mono text-[11px] font-medium px-2 py-0.5 rounded-md min-w-[28px] text-center">
                 ↓
               </span>
               <span className="text-[#6b7280] dark:text-[#a1a1aa]">Slower</span>
             </div>
 
             <div className="flex items-center justify-between">
-              <span className="bg-[#f0eee9] dark:bg-[#27272a] border border-[#e5e3dc] dark:border-[#3f3f46] text-[#374151] dark:text-[#d4d4d8] font-mono text-[11px] font-medium px-2 py-0.5 rounded-md min-w-[28px] text-center">
+              <span className="bg-white dark:bg-[#232327] text-[#374151] dark:text-[#d4d4d8] font-mono text-[11px] font-medium px-2 py-0.5 rounded-md min-w-[28px] text-center">
                 Esc
               </span>
               <span className="text-[#6b7280] dark:text-[#a1a1aa]">Stop</span>
@@ -1564,9 +2338,9 @@ export const EditorView: React.FC<EditorViewProps> = ({
           KEYBOARD SHORTCUTS MODAL
           ========================================================================= */}
       {showShortcutsModal && (
-        <div className="fixed inset-0 z-50 bg-black/40 dark:bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
-          <div className="bg-white dark:bg-[#18181b] rounded-2xl shadow-2xl border border-[#e5e5e0] dark:border-[#27272a] p-6 max-w-sm w-full space-y-4">
-            <div className="flex items-center justify-between border-b border-[#f0eee9] dark:border-[#27272a] pb-3">
+        <div className="fixed inset-0 z-50 bg-black/40 dark:bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#18181b] rounded-2xl shadow-xl p-6 max-w-sm w-full space-y-4">
+            <div className="flex items-center justify-between pb-2">
               <div className="flex items-center gap-2">
                 <Zap className="w-4 h-4 fill-[#18181b] dark:fill-[#f4f4f5] text-[#18181b] dark:text-[#f4f4f5]" />
                 <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Keyboard Shortcuts</h3>
@@ -1581,40 +2355,39 @@ export const EditorView: React.FC<EditorViewProps> = ({
 
             <div className="space-y-2.5 text-xs">
               <div className="flex items-center justify-between">
-                <span className="text-[#6b7280] dark:text-[#a1a1aa]">Toggle Prompter Run</span>
-                <kbd className="px-2 py-0.5 bg-[#f0eee9] dark:bg-[#27272a] text-[#374151] dark:text-[#d4d4d8] rounded text-[11px] font-mono border border-[#e5e3dc] dark:border-[#3f3f46]">
+                <span className="text-[#6b7280] dark:text-[#a1a1aa]">Play / Pause</span>
+                <kbd className="px-2 py-0.5 bg-[#eceef2] dark:bg-[#27272a] text-[#374151] dark:text-[#d4d4d8] rounded text-[11px] font-mono">
                   Space
                 </kbd>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#6b7280] dark:text-[#a1a1aa]">Exit to Editor</span>
-                <kbd className="px-2 py-0.5 bg-[#f0eee9] dark:bg-[#27272a] text-[#374151] dark:text-[#d4d4d8] rounded text-[11px] font-mono border border-[#e5e3dc] dark:border-[#3f3f46]">
+                <span className="text-[#6b7280] dark:text-[#a1a1aa]">Exit</span>
+                <kbd className="px-2 py-0.5 bg-[#eceef2] dark:bg-[#27272a] text-[#374151] dark:text-[#d4d4d8] rounded text-[11px] font-mono">
                   Esc
                 </kbd>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#6b7280] dark:text-[#a1a1aa]">Increase Reading Speed</span>
-                <kbd className="px-2 py-0.5 bg-[#f0eee9] dark:bg-[#27272a] text-[#374151] dark:text-[#d4d4d8] rounded text-[11px] font-mono border border-[#e5e3dc] dark:border-[#3f3f46]">
+                <span className="text-[#6b7280] dark:text-[#a1a1aa]">Faster</span>
+                <kbd className="px-2 py-0.5 bg-[#eceef2] dark:bg-[#27272a] text-[#374151] dark:text-[#d4d4d8] rounded text-[11px] font-mono">
                   ↑
                 </kbd>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#6b7280] dark:text-[#a1a1aa]">Decrease Reading Speed</span>
-                <kbd className="px-2 py-0.5 bg-[#f0eee9] dark:bg-[#27272a] text-[#374151] dark:text-[#d4d4d8] rounded text-[11px] font-mono border border-[#e5e3dc] dark:border-[#3f3f46]">
+                <span className="text-[#6b7280] dark:text-[#a1a1aa]">Slower</span>
+                <kbd className="px-2 py-0.5 bg-[#eceef2] dark:bg-[#27272a] text-[#374151] dark:text-[#d4d4d8] rounded text-[11px] font-mono">
                   ↓
                 </kbd>
               </div>
-              <div className="h-px bg-[#f0eee9] dark:bg-[#27272a] my-2" />
-              <div className="text-[11px] text-[#9ca3af] dark:text-[#71717a] leading-relaxed">
-                Global hotkeys (Alt+Space, Alt+Up, Alt+Down, Alt+Escape) remain active even when other apps have focus.
+              <div className="text-[11px] text-[#9ca3af] dark:text-[#71717a] pt-1">
+                Global: Alt+Space, Alt+↑, Alt+↓, Alt+Esc
               </div>
             </div>
 
             <button
               onClick={() => setShowShortcutsModal(false)}
-              className="w-full py-2 bg-[#18181b] dark:bg-[#27272a] hover:bg-black dark:hover:bg-[#3f3f46] text-white rounded-xl text-xs font-medium cursor-pointer transition-colors active:scale-[0.98]"
+              className="w-full py-2 bg-[#2563eb] hover:bg-[#1d4ed8] dark:bg-sky-500 dark:hover:bg-sky-400 text-white rounded-xl text-xs font-medium cursor-pointer transition-colors active:scale-[0.98]"
             >
-              Got it
+              Done
             </button>
           </div>
         </div>
@@ -1634,14 +2407,14 @@ export const EditorView: React.FC<EditorViewProps> = ({
           >
             <div
               id="script-context-menu"
-              className="fixed w-52 rounded-xl p-1.5 shadow-2xl border text-xs font-medium select-none bg-white dark:bg-[#18181b] border-[#e4e4e7] dark:border-[#27272a] text-[#18181b] dark:text-[#f4f4f5]"
+              className="fixed w-52 rounded-xl p-1.5 shadow-xl text-xs font-medium select-none bg-white dark:bg-[#18181b] text-[#18181b] dark:text-[#f4f4f5]"
               style={{
                 left: `${contextMenu.x}px`,
                 top: `${contextMenu.y}px`,
                 zIndex: 999999,
                 boxShadow: isDark
-                  ? '0 16px 36px -4px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.08)'
-                  : '0 12px 28px -4px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.04)',
+                  ? '0 14px 32px -4px rgba(0, 0, 0, 0.85)'
+                  : '0 10px 26px -4px rgba(0, 0, 0, 0.14)',
               }}
               onClick={(e) => e.stopPropagation()}
               onContextMenu={(e) => {
@@ -1650,11 +2423,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
               }}
             >
               {/* Header with script name */}
-              <div className="px-2.5 py-1.5 border-b border-[#f0eee9] dark:border-[#27272a] mb-1">
-                <div className="text-[10px] font-mono uppercase tracking-wider text-[#9ca3af] dark:text-[#71717a]">
-                  Script Options
-                </div>
-                <div className="font-semibold truncate text-[12px] text-[#18181b] dark:text-[#f4f4f5] mt-0.5">
+              <div className="px-2.5 py-1.5 mb-1">
+                <div className="font-semibold truncate text-[12px] text-[#18181b] dark:text-[#f4f4f5]">
                   {contextMenu.script.title}
                 </div>
               </div>
@@ -1663,7 +2433,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleStartRename(contextMenu.script)}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#eceef2] dark:hover:bg-[#27272a] transition-colors cursor-pointer"
               >
                 <Pencil className="w-3.5 h-3.5 text-[#6b7280] dark:text-[#a1a1aa]" />
                 <span>Rename</span>
@@ -1673,7 +2443,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleDuplicate(contextMenu.script)}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#eceef2] dark:hover:bg-[#27272a] transition-colors cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5 text-[#6b7280] dark:text-[#a1a1aa]" />
                 <span>Duplicate</span>
@@ -1683,7 +2453,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleCopyText(contextMenu.script)}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#eceef2] dark:hover:bg-[#27272a] transition-colors cursor-pointer"
               >
                 {copiedScriptId === contextMenu.script.id ? (
                   <Check className="w-3.5 h-3.5 text-green-600" />
@@ -1697,14 +2467,14 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleExportTxt(contextMenu.script)}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#f4f3ef] dark:hover:bg-[#27272a] transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#eceef2] dark:hover:bg-[#27272a] transition-colors cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5 text-[#6b7280] dark:text-[#a1a1aa]" />
                 <span>Export (.txt)</span>
               </button>
 
               {/* Divider */}
-              <div className="my-1 border-t border-[#f0eee9] dark:border-[#27272a]" />
+              <div className="my-1 h-px bg-[#e6e8ed] dark:bg-[#27272a]" />
 
               {/* Delete */}
               <button

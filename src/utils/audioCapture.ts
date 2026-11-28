@@ -232,33 +232,45 @@ export class AudioCapture {
   private startMeterLoop(sessionId: number) {
     if (!this.analyserNode) return;
     const dataArray = new Uint8Array(this.analyserNode.frequencyBinCount);
+    let lastEmitTime = 0;
+    let lastEmittedLevel = -1;
 
-    const checkLevel = () => {
+    const checkLevel = (now: number) => {
       if (!this.isRunning || sessionId !== this.currentSessionId || !this.analyserNode) return;
-      this.analyserNode.getByteTimeDomainData(dataArray);
 
-      let sumSquares = 0;
-      for (let i = 0; i < dataArray.length; i++) {
-        const normalized = (dataArray[i] - 128) / 128;
-        sumSquares += normalized * normalized;
+      // Throttle visual metering to ~24fps to keep UI & Electron IPC snappy
+      if (now - lastEmitTime >= 42) {
+        this.analyserNode.getByteTimeDomainData(dataArray);
+
+        let sumSquares = 0;
+        for (let i = 0; i < dataArray.length; i++) {
+          const normalized = (dataArray[i] - 128) / 128;
+          sumSquares += normalized * normalized;
+        }
+        const rawRms = Math.sqrt(sumSquares / dataArray.length);
+
+        // Smooth RMS for visual display
+        this.smoothedRms = rawRms > this.smoothedRms
+          ? this.smoothedRms * 0.45 + rawRms * 0.55
+          : this.smoothedRms * 0.8 + rawRms * 0.2;
+
+        // Track ambient room noise
+        this.noiseFloor = this.noiseFloor * 0.985 + rawRms * 0.015;
+        if (rawRms < this.noiseFloor) this.noiseFloor = rawRms;
+
+        // Calculate effective speech signal above ambient noise
+        const effectiveLevel = Math.max(0, this.smoothedRms - this.noiseFloor * 1.2);
+        const visualLevel = Math.min(1.0, Math.pow(effectiveLevel * 14, 0.85));
+
+        if (
+          Math.abs(visualLevel - lastEmittedLevel) >= 0.02 ||
+          (visualLevel === 0 && lastEmittedLevel !== 0)
+        ) {
+          lastEmittedLevel = visualLevel;
+          this.callbacks.onAudioLevel?.(visualLevel);
+        }
+        lastEmitTime = now;
       }
-      const rawRms = Math.sqrt(sumSquares / dataArray.length);
-
-      // Smooth RMS for visual display
-      this.smoothedRms = rawRms > this.smoothedRms
-        ? this.smoothedRms * 0.5 + rawRms * 0.5
-        : this.smoothedRms * 0.85 + rawRms * 0.15;
-
-      // Track ambient room noise
-      this.noiseFloor = this.noiseFloor * 0.99 + rawRms * 0.01;
-      if (rawRms < this.noiseFloor) this.noiseFloor = rawRms;
-
-      // Calculate effective speech signal above ambient noise
-      const effectiveLevel = Math.max(0, this.smoothedRms - this.noiseFloor * 1.2);
-      // Map smoothly to 0.0 - 1.0 (with nice responsive curve)
-      const visualLevel = Math.min(1.0, Math.pow(effectiveLevel * 14, 0.85));
-
-      this.callbacks.onAudioLevel?.(visualLevel);
 
       this.meterRafId = requestAnimationFrame(checkLevel);
     };
