@@ -1,60 +1,64 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { PrompterSettings, ScriptItem } from './types';
-import { DEFAULT_SETTINGS, SAMPLE_SCRIPTS } from './constants';
+import { DEFAULT_SETTINGS, createEmptyScript } from './constants';
 import { EditorView } from './components/EditorView';
 import { OverlayView } from './components/OverlayView';
 import { DynamicIslandPrompter } from './components/DynamicIslandPrompter';
+import { initAnalytics, trackEvent, setAnalyticsEnabled } from './utils/analytics';
+
+function loadSavedScripts(): ScriptItem[] {
+  try {
+    const saved = localStorage.getItem('notch_prompter_scripts');
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) {
+        const valid = parsed.filter(
+          (item): item is ScriptItem =>
+            Boolean(item) &&
+            typeof item.id === 'string' &&
+            typeof item.title === 'string' &&
+            typeof item.text === 'string'
+        );
+        if (valid.length > 0) {
+          return valid;
+        }
+      }
+    }
+  } catch {
+    // Fall back to a fresh empty script
+  }
+  return [createEmptyScript('default-script')];
+}
 
 export const App: React.FC = () => {
   // Check view query param: ?view=overlay vs default (editor)
   const urlParams = new URLSearchParams(window.location.search);
   const viewParam = urlParams.get('view');
 
-  const [scripts, setScripts] = useState<ScriptItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('notch_prompter_scripts');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-      return SAMPLE_SCRIPTS;
-    } catch {
-      return SAMPLE_SCRIPTS;
-    }
-  });
+  const [scripts, setScripts] = useState<ScriptItem[]>(loadSavedScripts);
 
   const [activeScriptId, setActiveScriptId] = useState<string>(() => {
     try {
       const savedId = localStorage.getItem('notch_prompter_active_script_id');
-      const savedScriptsRaw = localStorage.getItem('notch_prompter_scripts');
-      if (savedScriptsRaw) {
-        const parsed = JSON.parse(savedScriptsRaw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          if (savedId && parsed.some((s: ScriptItem) => s.id === savedId)) {
-            return savedId;
-          }
-          return parsed[0].id;
-        }
-      }
-      if (savedId && SAMPLE_SCRIPTS.some((s) => s.id === savedId)) {
+      const initialScripts = loadSavedScripts();
+      if (savedId && initialScripts.some((s) => s.id === savedId)) {
         return savedId;
       }
-      return SAMPLE_SCRIPTS[0].id;
+      return initialScripts[0].id;
     } catch {
-      return SAMPLE_SCRIPTS[0].id;
+      return 'default-script';
     }
   });
 
-  const activeScript = scripts.find((s) => s.id === activeScriptId) || scripts[0] || SAMPLE_SCRIPTS[0];
+  const activeScript = scripts.find((s) => s.id === activeScriptId) || scripts[0];
 
-  const [script, setScript] = useState<string>(activeScript.text);
+  const [script, setScript] = useState<string>(() => activeScript?.text ?? '');
 
   // Sync script state when activeScriptId changes
   useEffect(() => {
-    if (activeScript) {
-      setScript(activeScript.text);
+    const target = scripts.find((s) => s.id === activeScriptId);
+    if (target) {
+      setScript(target.text);
     }
   }, [activeScriptId]);
 
@@ -63,7 +67,13 @@ export const App: React.FC = () => {
       const saved = localStorage.getItem('notch_prompter_settings');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (!parsed.width || parsed.width === 420 || parsed.width === 480 || parsed.width > 760 || parsed.width < 380) {
+        if (
+          !parsed.width ||
+          parsed.width === 420 ||
+          parsed.width === 480 ||
+          parsed.width > 760 ||
+          parsed.width < 380
+        ) {
           parsed.width = 560;
         }
         return { ...DEFAULT_SETTINGS, ...parsed };
@@ -85,11 +95,31 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute('data-theme', settings.theme || 'light');
   }, [settings.theme]);
 
+  // Initialize PostHog analytics once in the main editor window
+  const hasTrackedOpenRef = useRef(false);
+  useEffect(() => {
+    if (viewParam === 'overlay' || hasTrackedOpenRef.current) return;
+    hasTrackedOpenRef.current = true;
+    initAnalytics(settings);
+    trackEvent('app_opened', {
+      theme: settings.theme,
+      playback_mode: settings.playbackMode,
+      capture_exclusion: settings.captureExclusion,
+      script_count: scripts.length,
+    });
+  }, [viewParam]);
+
+  useEffect(() => {
+    if (viewParam === 'overlay') return;
+    setAnalyticsEnabled(settings.analyticsEnabled !== false);
+  }, [settings.analyticsEnabled, viewParam]);
+
   // Browser test mode (if not running inside Electron)
   const [browserOverlayMode, setBrowserOverlayMode] = useState<boolean>(false);
 
   // Save changes to localStorage (debounced to keep typing instantaneous)
   useEffect(() => {
+    if (viewParam === 'overlay') return;
     const timer = window.setTimeout(() => {
       try {
         localStorage.setItem('notch_prompter_scripts', JSON.stringify(scripts));
@@ -98,17 +128,19 @@ export const App: React.FC = () => {
       }
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [scripts]);
+  }, [scripts, viewParam]);
 
   useEffect(() => {
+    if (viewParam === 'overlay') return;
     try {
       localStorage.setItem('notch_prompter_active_script_id', activeScriptId);
     } catch (e) {
       console.warn('LocalStorage activeScriptId save error', e);
     }
-  }, [activeScriptId]);
+  }, [activeScriptId, viewParam]);
 
   useEffect(() => {
+    if (viewParam === 'overlay') return;
     const timer = window.setTimeout(() => {
       try {
         localStorage.setItem('notch_prompter_script', script);
@@ -117,15 +149,16 @@ export const App: React.FC = () => {
       }
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [script]);
+  }, [script, viewParam]);
 
   useEffect(() => {
+    if (viewParam === 'overlay') return;
     try {
       localStorage.setItem('notch_prompter_settings', JSON.stringify(settings));
     } catch (e) {
       console.warn('LocalStorage settings save error', e);
     }
-  }, [settings]);
+  }, [settings, viewParam]);
 
   // If this window was explicitly launched as the overlay window:
   if (viewParam === 'overlay') {
@@ -134,6 +167,15 @@ export const App: React.FC = () => {
 
   // Handle Start Prompter
   const handleStartPrompter = async () => {
+    const wordCount = script.trim() ? script.trim().split(/\s+/).filter(Boolean).length : 0;
+    trackEvent('prompter_started', {
+      playback_mode: settings.playbackMode,
+      word_count: wordCount,
+      capture_exclusion: settings.captureExclusion,
+      theme: settings.theme,
+      mic_enabled: settings.micEnabled !== false,
+    });
+
     if (window.electronAPI) {
       await window.electronAPI.startPrompter({ script, settings });
     } else {
@@ -142,15 +184,29 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleUpdateActiveScript = (updated: Partial<ScriptItem>) => {
-    const targetId = activeScript?.id || activeScriptId;
-    setScripts((prev) =>
-      prev.map((s) => (s.id === targetId ? { ...s, ...updated } : s))
-    );
-    if (updated.text !== undefined) {
-      setScript(updated.text);
-    }
-  };
+  const handleUpdateActiveScript = useCallback(
+    (updated: Partial<ScriptItem>) => {
+      const targetId = activeScript?.id || activeScriptId;
+      setScripts((prev) =>
+        prev.map((s) => (s.id === targetId ? { ...s, ...updated } : s))
+      );
+      if (updated.text !== undefined) {
+        setScript(updated.text);
+      }
+    },
+    [activeScript?.id, activeScriptId]
+  );
+
+  const handleSetScriptText = useCallback(
+    (text: string) => {
+      setScript(text);
+      const targetId = activeScript?.id || activeScriptId;
+      setScripts((prev) =>
+        prev.map((s) => (s.id === targetId ? { ...s, text } : s))
+      );
+    },
+    [activeScript?.id, activeScriptId]
+  );
 
   const handleSelectScript = (id: string) => {
     setActiveScriptId(id);
@@ -162,28 +218,18 @@ export const App: React.FC = () => {
 
   const handleCreateScript = () => {
     const newId = `script-${Date.now()}`;
-    const newScript: ScriptItem = {
-      id: newId,
-      title: 'Untitled Script',
-      description: '',
-      text: '',
-      wpm: 185,
-    };
+    const newScript = createEmptyScript(newId);
     setScripts((prev) => [...prev, newScript]);
     setActiveScriptId(newId);
     setScript('');
+    trackEvent('script_created', { total_scripts: scripts.length + 1 });
   };
 
   const handleDeleteScript = (id: string) => {
+    trackEvent('script_deleted', { remaining_scripts: Math.max(1, scripts.length - 1) });
     if (scripts.length <= 1) {
       const newId = `script-${Date.now()}`;
-      const freshScript: ScriptItem = {
-        id: newId,
-        title: 'Untitled Script',
-        description: '',
-        text: '',
-        wpm: 185,
-      };
+      const freshScript = createEmptyScript(newId);
       setScripts([freshScript]);
       setActiveScriptId(newId);
       setScript('');
@@ -213,6 +259,7 @@ export const App: React.FC = () => {
     setScripts(newScripts);
     setActiveScriptId(newId);
     setScript(duplicate.text);
+    trackEvent('script_duplicated');
   };
 
   const handleRenameScript = (id: string, newTitle: string) => {
@@ -227,10 +274,7 @@ export const App: React.FC = () => {
     <>
       <EditorView
         script={script}
-        setScript={(text) => {
-          setScript(text);
-          handleUpdateActiveScript({ text });
-        }}
+        setScript={handleSetScriptText}
         activeScript={activeScript}
         onUpdateActiveScript={handleUpdateActiveScript}
         scripts={scripts}

@@ -58,19 +58,20 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
   const waveformBarRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const isSpeakingRef = useRef(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [isModelLoaded, setIsModelLoaded] = useState<boolean>(true);
+  const [isModelLoaded, setIsModelLoaded] = useState<boolean>(
+    () => isPreview || !window.electronAPI?.getWhisperStatus
+  );
+  const [isLoadingModel, setIsLoadingModel] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState<'idle' | 'listening' | 'transcribing' | 'paused' | 'error'>('idle');
   const [matchingStatus, setMatchingStatus] = useState<'waiting' | 'matched' | 'holding' | 'skipped'>('waiting');
   const [lastTranscript, setLastTranscript] = useState('');
   const [matchedText, setMatchedText] = useState('');
   const [whisperLatencyMs, setWhisperLatencyMs] = useState(0);
 
-  // Clean script text and split into words
+  // Clean script text and split into words (no hardcoded demo fallback)
   const words = useMemo(() => {
-    const raw = script.trim()
-      ? script.trim()
-      : "Good afternoon, everyone. I'm Ayaz, and this is GreenChain. GreenChain is a decentralized infrastructure that connects regenerative agriculture with global corporate liquidity.";
-    return raw.split(/\s+/).filter(Boolean);
+    const raw = script.trim();
+    return raw ? raw.split(/\s+/).filter(Boolean) : [];
   }, [script]);
 
   const totalWords = words.length;
@@ -110,6 +111,25 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
   const msPerWordRef = useRef(msPerWord);
   const playbackModeRef = useRef(settings.playbackMode);
   const totalWordsRef = useRef(totalWords);
+  const isMountedRef = useRef(true);
+  const settingsRef = useRef(settings);
+  const onUpdateSettingsRef = useRef(onUpdateSettings);
+  const onStateChangeRef = useRef(onStateChange);
+
+  settingsRef.current = settings;
+  onUpdateSettingsRef.current = onUpdateSettings;
+  onStateChangeRef.current = onStateChange;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (scrollResumeTimerRef.current !== null) {
+        window.clearTimeout(scrollResumeTimerRef.current);
+        scrollResumeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Cached line layout metrics so 120fps tick() performs ZERO DOM layout reads
   const lineMetricsRef = useRef<{
@@ -472,11 +492,13 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
       isTranscribingRef.current = false;
 
       // Process any audio chunk that arrived while inference was in flight
-      if (pendingChunkRef.current) {
+      if (pendingChunkRef.current && isMountedRef.current && isPlayingRef.current) {
         const next = pendingChunkRef.current;
         pendingChunkRef.current = null;
         const freshPrompt = scriptMatcherRef.current.getPromptContext(currentWordIndexRef.current, 12);
         processAudioChunk(next.wav, freshPrompt);
+      } else {
+        pendingChunkRef.current = null;
       }
     }
   }, [settings.autoSkipAhead, settings.leadWords, totalWords]);
@@ -505,17 +527,33 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
   // Check whether Whisper server is loaded whenever voice mode is active
   useEffect(() => {
     if (isPreview || settings.playbackMode !== 'voice' || !window.electronAPI?.getWhisperStatus) {
+      setIsModelLoaded(true);
       return;
     }
+    let cancelled = false;
     window.electronAPI
       .getWhisperStatus()
-      .then((st) => setIsModelLoaded(Boolean(st?.running)))
-      .catch(() => {});
+      .then((st) => {
+        if (!cancelled) setIsModelLoaded(Boolean(st?.running));
+      })
+      .catch(() => {
+        if (!cancelled) setIsModelLoaded(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [isPreview, settings.playbackMode]);
 
   // Voice Follow Audio Capture Lifecycle (skip in Settings preview so it doesn't hijack editor VU meter)
   useEffect(() => {
-    if (isPreview || settings.playbackMode !== 'voice' || settings.micEnabled === false || !isModelLoaded || !isPlaying) {
+    if (
+      isPreview ||
+      totalWords === 0 ||
+      settings.playbackMode !== 'voice' ||
+      settings.micEnabled === false ||
+      !isModelLoaded ||
+      !isPlaying
+    ) {
       if (audioCaptureRef.current) {
         audioCaptureRef.current.stop();
         audioCaptureRef.current = null;
@@ -561,12 +599,12 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
         audioCaptureRef.current = null;
       }
     };
-  }, [isPreview, settings.playbackMode, settings.micEnabled, isModelLoaded, isPlaying, settings.audioDeviceId, settings.voiceSensitivity, handleAudioChunk, updateWaveformBars]);
+  }, [isPreview, totalWords, settings.playbackMode, settings.micEnabled, isModelLoaded, isPlaying, settings.audioDeviceId, settings.voiceSensitivity, handleAudioChunk, updateWaveformBars]);
 
   // Notify parent of meaningful state changes (excludes high-frequency audioLevel)
   useEffect(() => {
     const progress = totalWords > 0 ? (currentWordIndex + 1) / totalWords : 0;
-    onStateChange?.({
+    onStateChangeRef.current?.({
       isPlaying,
       currentWordIndex,
       totalWords,
@@ -588,7 +626,6 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     lastTranscript,
     matchedText,
     whisperLatencyMs,
-    onStateChange,
   ]);
 
   const handleExit = useCallback(() => {
@@ -681,14 +718,18 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
         } else if (action === 'restart') {
           handleRestart();
         } else if (action === 'speed-up') {
-          onUpdateSettings?.({ speed: Math.min(settings.speed + 10, 240) });
+          onUpdateSettingsRef.current?.({
+            speed: Math.min((settingsRef.current.speed || 185) + 10, 280),
+          });
         } else if (action === 'speed-down') {
-          onUpdateSettings?.({ speed: Math.max(settings.speed - 10, 70) });
+          onUpdateSettingsRef.current?.({
+            speed: Math.max((settingsRef.current.speed || 185) - 10, 60),
+          });
         }
       });
       return unsub;
     }
-  }, [settings.speed, onUpdateSettings, handleRestart]);
+  }, [handleRestart, updateWaveformBars]);
 
   const isVoiceMode = settings.playbackMode === 'voice';
 
@@ -722,11 +763,32 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     matchedText,
   ]);
 
-  const handleStatusClick = useCallback(() => {
+  const handleStatusClick = useCallback(async () => {
+    if (totalWords === 0) {
+      handleExit();
+      return;
+    }
+
     // If completed, clicking restarts playback
-    if (totalWords > 0 && currentWordIndex >= totalWords - 1) {
+    if (currentWordIndex >= totalWords - 1) {
       handleRestart();
       setIsPlaying(true);
+      return;
+    }
+
+    // If voice model is not loaded yet, load it on demand
+    if (isVoiceMode && !isModelLoaded && !isPreview && window.electronAPI?.startWhisper) {
+      if (isLoadingModel) return;
+      setIsLoadingModel(true);
+      try {
+        const res = await window.electronAPI.startWhisper();
+        if (res?.success && isMountedRef.current) {
+          setIsModelLoaded(true);
+          setIsPlaying(true);
+        }
+      } finally {
+        if (isMountedRef.current) setIsLoadingModel(false);
+      }
       return;
     }
 
@@ -738,7 +800,18 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
 
     // Otherwise toggle play / pause
     setIsPlaying((p) => !p);
-  }, [totalWords, currentWordIndex, isVoiceMode, settings.micEnabled, handleRestart, onUpdateSettings]);
+  }, [
+    totalWords,
+    currentWordIndex,
+    isVoiceMode,
+    isModelLoaded,
+    isPreview,
+    isLoadingModel,
+    settings.micEnabled,
+    handleExit,
+    handleRestart,
+    onUpdateSettings,
+  ]);
 
   // Compute dynamic transparency & alpha (default 96% opacity -> 4% transparency)
   const opacityVal = Math.min(100, Math.max(25, settings.opacity ?? 96));
@@ -911,24 +984,32 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
             WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, black 4%, black 85%, transparent 100%)',
           }}
         >
-          <div
-            ref={wordsWrapperRef}
-            className={`relative flex flex-wrap items-baseline gap-x-[0.38em] gap-y-[0.14em] w-full will-change-transform ${alignClasses}`}
-          >
-            {words.map((word, idx) => (
-              <span
-                key={idx}
-                ref={(el) => {
-                  wordRefs.current[idx] = el;
-                }}
-                data-word={word}
-                onClick={() => jumpToWord(idx)}
-                className="prompter-word"
-              >
-                {word}
+          {words.length > 0 ? (
+            <div
+              ref={wordsWrapperRef}
+              className={`relative flex flex-wrap items-baseline gap-x-[0.38em] gap-y-[0.14em] w-full will-change-transform ${alignClasses}`}
+            >
+              {words.map((word, idx) => (
+                <span
+                  key={idx}
+                  ref={(el) => {
+                    wordRefs.current[idx] = el;
+                  }}
+                  data-word={word}
+                  onClick={() => jumpToWord(idx)}
+                  className="prompter-word"
+                >
+                  {word}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="w-full h-full flex items-center justify-center text-center px-4">
+              <span className={`text-sm font-medium ${isDark ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                No script text — press Esc to write or paste your script
               </span>
-            ))}
-          </div>
+            </div>
+          )}
         </div>
 
         {/* =========================================================================
@@ -962,7 +1043,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
 
             {/* Clean Status Text */}
             <span className={`text-[11px] font-medium tracking-tight select-none ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>
-              {statusInfo.label}
+              {isLoadingModel ? 'Loading voice model...' : statusInfo.label}
             </span>
           </div>
         </div>

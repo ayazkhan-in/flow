@@ -2,28 +2,59 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const net = require('net');
+const os = require('os');
+const crypto = require('crypto');
+
+function resolveAssetBasePath() {
+  const devBase = path.join(__dirname, '..');
+  if (
+    process.resourcesPath &&
+    (fs.existsSync(path.join(process.resourcesPath, 'bin', 'Release', 'whisper-server.exe')) ||
+      fs.existsSync(path.join(process.resourcesPath, 'models')))
+  ) {
+    return process.resourcesPath;
+  }
+  return devBase;
+}
+
+function findFreePort(host = '127.0.0.1') {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on('error', reject);
+    server.listen(0, host, () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      server.close((err) => {
+        if (err) reject(err);
+        else resolve(port);
+      });
+    });
+  });
+}
 
 /**
  * WhisperManager
  * Manages the Whisper.cpp background process for local speech recognition.
- * Encapsulated behind a clean interface so the engine can be swapped
- * with sherpa-onnx or another backend in the future without changing the app logic.
  */
 class WhisperManager {
   constructor() {
     this.serverProcess = null;
-    this.port = 58482;
+    this.port = 0;
     this.host = '127.0.0.1';
     this.isReady = false;
     this.isStarting = false;
+    this.startPromise = null;
     this.lastError = null;
+    this.stderrTail = '';
 
-    // Resolve paths
-    const basePath = path.join(__dirname, '..');
+    const basePath = resolveAssetBasePath();
+    this.basePath = basePath;
     this.binPath = path.join(basePath, 'bin', 'Release', 'whisper-server.exe');
     this.cliPath = path.join(basePath, 'bin', 'Release', 'whisper-cli.exe');
 
-    // Prefer tiny.en for real-time speech synchronization (~150-250ms latency vs 800ms)
+    // Prefer tiny.en for real-time speech synchronization
     const tinyModelPath = path.join(basePath, 'models', 'ggml-tiny.en.bin');
     const baseModelPath = path.join(basePath, 'models', 'ggml-base.en.bin');
     if (fs.existsSync(tinyModelPath)) {
@@ -35,16 +66,18 @@ class WhisperManager {
     }
   }
 
-  setModel(modelName = 'tiny') {
-    const basePath = path.join(__dirname, '..');
-    const targetPath = path.join(basePath, 'models', `ggml-${modelName}.en.bin`);
+  async setModel(modelName = 'tiny') {
+    if (!['tiny', 'base'].includes(modelName)) {
+      return { success: false, error: 'Unsupported Whisper model' };
+    }
+    const targetPath = path.join(this.basePath, 'models', `ggml-${modelName}.en.bin`);
     if (fs.existsSync(targetPath)) {
       const needRestart = this.modelPath !== targetPath && (this.isReady || this.serverProcess);
       this.modelPath = targetPath;
       this.modelName = modelName;
       if (needRestart) {
-        this.stop();
-        return this.start();
+        await this.stop();
+        return await this.start();
       }
       return { success: true };
     }
@@ -68,14 +101,17 @@ class WhisperManager {
       return { success: true, message: 'Whisper server already running' };
     }
 
-    if (this.isStarting) {
-      // Wait for existing start operation
-      for (let i = 0; i < 30; i++) {
-        await new Promise((r) => setTimeout(r, 200));
-        if (this.isReady) return { success: true };
-      }
+    if (this.startPromise) {
+      return this.startPromise;
     }
 
+    this.startPromise = this._startInternal().finally(() => {
+      this.startPromise = null;
+    });
+    return this.startPromise;
+  }
+
+  async _startInternal() {
     if (!fs.existsSync(this.binPath)) {
       this.lastError = `Whisper binary not found at: ${this.binPath}`;
       console.error('[WhisperManager]', this.lastError);
@@ -90,13 +126,16 @@ class WhisperManager {
 
     this.isStarting = true;
     this.lastError = null;
+    this.stderrTail = '';
 
     try {
-      const os = require('os');
+      this.port = await findFreePort(this.host);
       const cpuCount = os.cpus().length;
       const threads = Math.min(8, Math.max(4, cpuCount > 6 ? 8 : 4));
 
-      console.log(`[WhisperManager] Launching whisper-server (${this.modelName}) on ${this.host}:${this.port} with ${threads} threads...`);
+      console.log(
+        `[WhisperManager] Launching whisper-server (${this.modelName}) on ${this.host}:${this.port} with ${threads} threads...`
+      );
       const args = [
         '-m', this.modelPath,
         '--port', String(this.port),
@@ -109,67 +148,77 @@ class WhisperManager {
         '-fa',
       ];
 
-      this.serverProcess = spawn(this.binPath, args, {
+      const proc = spawn(this.binPath, args, {
         cwd: path.dirname(this.binPath),
         windowsHide: true,
       });
+      this.serverProcess = proc;
 
-      this.serverProcess.stdout.on('data', (data) => {
-        const msg = data.toString();
-        // console.log('[Whisper Server]', msg);
+      proc.stdout.on('data', () => {});
+
+      proc.stderr.on('data', (data) => {
+        const chunk = data.toString();
+        this.stderrTail = (this.stderrTail + chunk).slice(-1000);
       });
 
-      this.serverProcess.stderr.on('data', (data) => {
-        const msg = data.toString();
-        // console.warn('[Whisper Server Err]', msg);
-      });
-
-      this.serverProcess.on('error', (err) => {
+      proc.on('error', (err) => {
         console.error('[Whisper Server Error]', err);
         this.lastError = err.message;
         this.isReady = false;
         this.isStarting = false;
       });
 
-      this.serverProcess.on('exit', (code, signal) => {
+      proc.on('exit', (code, signal) => {
         console.log(`[Whisper Server] Process exited with code ${code}, signal ${signal}`);
-        this.isReady = false;
-        this.isStarting = false;
-        this.serverProcess = null;
+        if (this.serverProcess === proc) {
+          this.isReady = false;
+          this.isStarting = false;
+          this.serverProcess = null;
+          if (code !== 0 && code !== null && !this.lastError) {
+            this.lastError = `Whisper server exited unexpectedly (code ${code})`;
+          }
+        }
       });
 
-      // Poll until server is ready
+      // Poll until server is ready (bail out early if process already exited)
       let healthy = false;
       for (let attempt = 0; attempt < 40; attempt++) {
+        if (!this.serverProcess || this.serverProcess !== proc) break;
         await new Promise((resolve) => setTimeout(resolve, 250));
+        if (!this.serverProcess || this.serverProcess !== proc) break;
         try {
           healthy = await this.checkHealth();
           if (healthy) break;
-        } catch (e) {
+        } catch {
           // Keep polling
         }
       }
 
       this.isStarting = false;
-      if (healthy) {
+      if (healthy && this.serverProcess === proc) {
         this.isReady = true;
         console.log('[WhisperManager] Whisper server is ready for inference!');
         return { success: true };
       } else {
-        this.stop();
-        this.lastError = 'Whisper server failed to respond within timeout';
+        await this.stop();
+        if (!this.lastError) {
+          this.lastError = 'Whisper server failed to respond within timeout';
+        }
         return { success: false, error: this.lastError };
       }
     } catch (err) {
       this.isStarting = false;
       this.lastError = err.message;
+      await this.stop();
       return { success: false, error: err.message };
     }
   }
 
   checkHealth() {
+    if (!this.port) return Promise.resolve(false);
     return new Promise((resolve) => {
       const req = http.get(`http://${this.host}:${this.port}/`, { timeout: 1000 }, (res) => {
+        res.resume();
         resolve(res.statusCode === 200 || res.statusCode === 404);
       });
       req.on('error', () => resolve(false));
@@ -181,7 +230,7 @@ class WhisperManager {
   }
 
   async transcribe(audioWavBuffer, prompt = '') {
-    if (!this.isReady || !this.serverProcess) {
+    if (!this.isReady || !this.serverProcess || !this.port) {
       return {
         success: false,
         notLoaded: true,
@@ -213,16 +262,19 @@ class WhisperManager {
 
   sendInferenceRequest(wavBuffer, prompt = '') {
     return new Promise((resolve, reject) => {
-      const boundary = '----WebKitFormBoundary' + Math.random().toString(36).substring(2);
+      const boundary = '----FlowWhisperBoundary' + crypto.randomBytes(16).toString('hex');
       const crlf = '\r\n';
+      const sanitizedPrompt = typeof prompt === 'string'
+        ? prompt.replace(/[\r\n]+/g, ' ').trim().slice(0, 512)
+        : '';
 
       const postDataParts = [
         Buffer.from(`--${boundary}${crlf}Content-Disposition: form-data; name="temperature"${crlf}${crlf}0.0${crlf}`),
       ];
 
-      if (prompt && prompt.trim()) {
+      if (sanitizedPrompt) {
         postDataParts.push(
-          Buffer.from(`--${boundary}${crlf}Content-Disposition: form-data; name="prompt"${crlf}${crlf}${prompt.trim()}${crlf}`)
+          Buffer.from(`--${boundary}${crlf}Content-Disposition: form-data; name="prompt"${crlf}${crlf}${sanitizedPrompt}${crlf}`)
         );
       }
 
@@ -248,16 +300,23 @@ class WhisperManager {
 
       const req = http.request(options, (res) => {
         let responseBody = '';
+        let totalBytes = 0;
+        const maxBytes = 1024 * 1024; // 1MB response guard
         res.setEncoding('utf8');
         res.on('data', (chunk) => {
-          responseBody += chunk;
+          totalBytes += Buffer.byteLength(chunk, 'utf8');
+          if (totalBytes <= maxBytes) {
+            responseBody += chunk;
+          }
         });
         res.on('end', () => {
+          if (res.statusCode && res.statusCode >= 400) {
+            return reject(new Error(`Whisper server HTTP ${res.statusCode}`));
+          }
           try {
             const parsed = JSON.parse(responseBody);
-            resolve(parsed.text || '');
-          } catch (e) {
-            // If response is raw text
+            resolve(typeof parsed.text === 'string' ? parsed.text : '');
+          } catch {
             resolve(responseBody);
           }
         });
@@ -277,16 +336,31 @@ class WhisperManager {
   stop() {
     this.isReady = false;
     this.isStarting = false;
-    if (this.serverProcess) {
+    const proc = this.serverProcess;
+    this.serverProcess = null;
+    if (!proc) return Promise.resolve();
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+
+      proc.once('exit', done);
+      setTimeout(done, 1500);
+
       try {
-        this.serverProcess.kill('SIGTERM');
-      } catch (e) {
+        proc.kill('SIGTERM');
+      } catch {
         try {
-          this.serverProcess.kill('SIGKILL');
-        } catch (e2) {}
+          proc.kill('SIGKILL');
+        } catch {}
+        done();
       }
-      this.serverProcess = null;
-    }
+    });
   }
 }
 

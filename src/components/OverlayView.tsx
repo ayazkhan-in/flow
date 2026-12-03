@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { PrompterSettings } from '../types';
 import { DEFAULT_SETTINGS } from '../constants';
 import { DynamicIslandPrompter } from './DynamicIslandPrompter';
@@ -25,7 +25,7 @@ export const OverlayView: React.FC = () => {
     try {
       const savedScript = localStorage.getItem('notch_prompter_script');
       const savedSettings = localStorage.getItem('notch_prompter_settings');
-      if (savedScript) setScript(savedScript);
+      if (savedScript !== null) setScript(savedScript);
       if (savedSettings) {
         const parsed = JSON.parse(savedSettings);
         if (!parsed.width || parsed.width === 420 || parsed.width === 480 || parsed.width > 760 || parsed.width < 380) {
@@ -42,7 +42,7 @@ export const OverlayView: React.FC = () => {
       window.electronAPI
         .getPrompterData()
         .then((data: { script?: string; settings?: PrompterSettings; isActive?: boolean }) => {
-          if (data.script) setScript(data.script);
+          if (data.script !== undefined) setScript(data.script);
           if (data.settings) setSettings((prev) => ({ ...prev, ...data.settings }));
           if (data.isActive) {
             setIsVisible(true);
@@ -75,20 +75,20 @@ export const OverlayView: React.FC = () => {
     }
   }, []);
 
-  const handleExit = () => {
+  const handleExit = useCallback(() => {
     if (window.electronAPI) {
       window.electronAPI.stopPrompter();
     }
-  };
+  }, []);
 
-  const handleUpdateSettings = (newSettings: Partial<PrompterSettings>) => {
+  const handleUpdateSettings = useCallback((newSettings: Partial<PrompterSettings>) => {
     setSettings((prev) => ({ ...prev, ...newSettings }));
     if (window.electronAPI) {
       window.electronAPI.updateSettings(newSettings);
     }
-  };
+  }, []);
 
-  const handleStateChange = (state: {
+  const handleStateChange = useCallback((state: {
     isPlaying: boolean;
     currentWordIndex: number;
     totalWords: number;
@@ -97,7 +97,7 @@ export const OverlayView: React.FC = () => {
     if (window.electronAPI) {
       window.electronAPI.syncState(state);
     }
-  };
+  }, []);
 
   return (
     <div className="w-full h-full flex flex-col items-center justify-start bg-transparent overflow-hidden drag-region px-[16px] pb-[18px]">

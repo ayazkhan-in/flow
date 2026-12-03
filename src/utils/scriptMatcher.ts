@@ -27,6 +27,7 @@ export interface MatchResult {
 function normalize(str: string): string {
   return str
     .toLowerCase()
+    .replace(/<\/?u>/gi, ' ') // Strip editor underline tags
     .replace(/['’]/g, '') // Strip apostrophes: we're -> were, don't -> dont
     .replace(/%/g, ' percent ')
     .replace(/\$/g, ' dollar ')
@@ -66,39 +67,18 @@ function isSignificant(w: string): boolean {
   return w.length >= 3 && !STOP_WORDS.has(w);
 }
 
-// Common number words & spoken terms
-const NUMBER_WORDS: Record<string, string> = {
-  '0': 'zero',
-  '1': 'one',
-  '2': 'two',
-  '3': 'three',
-  '4': 'four',
-  '5': 'five',
-  '6': 'six',
-  '7': 'seven',
-  '8': 'eight',
-  '9': 'nine',
-  '10': 'ten',
-  '11': 'eleven',
-  '12': 'twelve',
-  '13': 'thirteen',
-  '14': 'fourteen',
-  '15': 'fifteen',
-  '16': 'sixteen',
-  '17': 'seventeen',
-  '18': 'eighteen',
-  '19': 'nineteen',
-  '20': 'twenty',
-  '30': 'thirty',
-  '32': 'thirty two',
-  '40': 'forty',
-  '50': 'fifty',
-  '60': 'sixty',
-  '68': 'sixty eight',
-  '70': 'seventy',
-  '80': 'eighty',
-  '90': 'ninety',
+const ONES_WORDS = [
+  'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine',
+  'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen',
+  'seventeen', 'eighteen', 'nineteen',
+];
+const TENS_WORDS = [
+  '', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety',
+];
+
+const SPECIAL_NUMBER_WORDS: Record<string, string> = {
   '100': 'hundred',
+  '1000': 'thousand',
   'q1': 'q one',
   'q2': 'q two',
   'q3': 'q three',
@@ -107,7 +87,20 @@ const NUMBER_WORDS: Record<string, string> = {
   '2nd': 'second',
   '3rd': 'third',
   '4th': 'fourth',
+  '5th': 'fifth',
 };
+
+function numberToSpokenWords(token: string): string | undefined {
+  if (SPECIAL_NUMBER_WORDS[token]) return SPECIAL_NUMBER_WORDS[token];
+  if (/^\d{1,2}$/.test(token)) {
+    const n = parseInt(token, 10);
+    if (n < 20) return ONES_WORDS[n];
+    const tens = Math.floor(n / 10);
+    const ones = n % 10;
+    return ones === 0 ? TENS_WORDS[tens] : `${TENS_WORDS[tens]} ${ONES_WORDS[ones]}`;
+  }
+  return undefined;
+}
 
 const COMMON_SYNONYMS: Record<string, string[]> = {
   'okay': ['ok'],
@@ -126,9 +119,11 @@ function wordsMatch(w1: string, w2: string): boolean {
   if (!w1 || !w2) return false;
   if (w1 === w2) return true;
 
-  // Number comparison (e.g. '14' and 'fourteen')
-  if (NUMBER_WORDS[w1] && (NUMBER_WORDS[w1] === w2 || NUMBER_WORDS[w1].includes(w2))) return true;
-  if (NUMBER_WORDS[w2] && (NUMBER_WORDS[w2] === w1 || NUMBER_WORDS[w2].includes(w1))) return true;
+  // Number comparison (e.g. '14' and 'fourteen', '42' and 'forty two')
+  const num1 = numberToSpokenWords(w1);
+  if (num1 && (num1 === w2 || num1.includes(w2))) return true;
+  const num2 = numberToSpokenWords(w2);
+  if (num2 && (num2 === w1 || num2.includes(w1))) return true;
 
   // Synonyms & Contractions
   if (COMMON_SYNONYMS[w1]?.includes(w2) || COMMON_SYNONYMS[w2]?.includes(w1)) return true;

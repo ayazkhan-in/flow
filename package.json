@@ -6,9 +6,70 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
     "start": "node run-electron.cjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "dist": "npm run build && electron-builder --win",
+    "dist:dir": "npm run build && electron-builder --win --dir"
+  },
+  "build": {
+    "appId": "me.ayazkhan.flow",
+    "productName": "Flow",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "bin/Release",
+        "to": "bin/Release",
+        "filter": [
+          "whisper-server.exe",
+          "whisper.dll",
+          "ggml.dll",
+          "ggml-base.dll",
+          "ggml-cpu-*.dll"
+        ]
+      },
+      {
+        "from": "models",
+        "to": "models",
+        "filter": [
+          "ggml-tiny.en.bin"
+        ]
+      },
+      {
+        "from": "public/flow-app-logo.png",
+        "to": "flow-app-logo.png"
+      }
+    ],
+    "win": {
+      "icon": "public/flow-app-logo.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
   },
   "keywords": [
     "teleprompter",
@@ -24,6 +85,7 @@
     "clsx": "^2.1.1",
     "koffi": "^3.3.7",
     "lucide-react": "^1.16.0",
+    "posthog-js": "^1.456.7",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tailwind-merge": "^3.5.0"
@@ -36,6 +98,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.6.2",
     "electron": "^34.3.0",
+    "electron-builder": "^26.18.0",
     "postcss": "^8.5.32",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.7.2",

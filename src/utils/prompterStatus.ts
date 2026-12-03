@@ -5,6 +5,7 @@
  */
 
 export type PrompterStatusCode =
+  | 'empty_script'      // No script text available
   | 'scrolling'         // Manual auto-scroll is actively running
   | 'manual_paused'     // Manual auto-scroll is paused
   | 'voice_listening'   // Voice mode: mic active, listening for speech
@@ -49,6 +50,13 @@ export const PROMPTER_STATUS_REGISTRY: Record<
   PrompterStatusCode,
   (ctx: StatusContext) => PrompterStatusInfo
 > = {
+  empty_script: () => ({
+    code: 'empty_script',
+    label: 'No script',
+    tooltip: 'Script is empty • Press Esc to add text in the editor',
+    waveformActive: false,
+  }),
+
   completed: () => ({
     code: 'completed',
     label: 'Completed',
@@ -125,8 +133,13 @@ export const PROMPTER_STATUS_REGISTRY: Record<
  * Evaluates conditions in priority order.
  */
 export function resolvePrompterStatus(context: StatusContext): PrompterStatusInfo {
+  // 0. Empty script
+  if (context.totalWords <= 0) {
+    return PROMPTER_STATUS_REGISTRY.empty_script(context);
+  }
+
   // 1. Script has completed (reached the last word)
-  if (context.totalWords > 0 && context.currentWordIndex >= context.totalWords - 1) {
+  if (context.currentWordIndex >= context.totalWords - 1) {
     return PROMPTER_STATUS_REGISTRY.completed(context);
   }
 

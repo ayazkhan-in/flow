@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom';
 import {
   FileText,
-  Layers,
   Settings as SettingsIcon,
   Play,
   Square,
@@ -31,7 +30,6 @@ import {
   Sparkles,
   Copy,
   Download,
-  Info,
   Sun,
   Moon,
   Pencil,
@@ -54,9 +52,10 @@ import {
   AlignCenter,
   AlignRight,
 } from 'lucide-react';
-import { PrompterSettings, DisplayInfo, CaptureStatus, PrompterState, WhisperStatus, ScriptItem } from '../types';
-import { SAMPLE_SCRIPTS } from '../constants';
+import { PrompterSettings, DisplayInfo, CaptureStatus, WhisperStatus, ScriptItem } from '../types';
+import { createEmptyScript } from '../constants';
 import { AudioCapture } from '../utils/audioCapture';
+import { trackEvent } from '../utils/analytics';
 import { DynamicIslandPrompter } from './DynamicIslandPrompter';
 import { RangeSlider } from './RangeSlider';
 import flowLogoBlack from '../assets/flow-logo-black.png';
@@ -86,7 +85,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   setScript,
   activeScript,
   onUpdateActiveScript,
-  scripts = SAMPLE_SCRIPTS,
+  scripts = [],
   activeScriptId,
   onSelectScript,
   onCreateScript,
@@ -98,7 +97,10 @@ export const EditorView: React.FC<EditorViewProps> = ({
   onStartPrompter,
 }) => {
   const isDark = settings.theme === 'dark';
-  const [activeNav, setActiveNav] = useState<'script' | 'presets' | 'settings'>('script');
+  const [activeNav, setActiveNav] = useState<'script' | 'settings'>('script');
+  const [appVersion, setAppVersion] = useState<string>(
+    () => (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0')
+  );
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([]);
   const [isTestSpeaking, setIsTestSpeaking] = useState<boolean>(false);
@@ -109,7 +111,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   const [previewResetKey, setPreviewResetKey] = useState<number>(0);
   const [previewStageWidth, setPreviewStageWidth] = useState<number>(600);
   const previewStageRef = useRef<HTMLDivElement | null>(null);
-  const [liveState, setLiveState] = useState<Partial<PrompterState>>({});
+  const prompterStartTimeRef = useRef<number | null>(null);
   const vuBarRefs = useRef<(HTMLDivElement | null)[]>([]);
   const lastActiveBarsRef = useRef<number>(-1);
 
@@ -123,6 +125,10 @@ export const EditorView: React.FC<EditorViewProps> = ({
     'font' | 'weight' | 'align' | 'size' | 'speed' | 'lineHeight' | 'width' | 'height' | 'opacity' | null
   >(null);
   const controlToolbarRef = useRef<HTMLDivElement | null>(null);
+  const fontSizeMenuRef = useRef<HTMLDivElement | null>(null);
+  const micMenuRef = useRef<HTMLDivElement | null>(null);
+  const docMenuRef = useRef<HTMLDivElement | null>(null);
+  const sidebarMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Script Context Menu & Inline Rename State
   const [contextMenu, setContextMenu] = useState<{
@@ -167,7 +173,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   };
 
   const handleCopyText = (targetScript: ScriptItem) => {
-    navigator.clipboard.writeText(targetScript.text || '');
+    navigator.clipboard?.writeText(targetScript.text || '').catch(() => {});
     setCopiedScriptId(targetScript.id);
     setTimeout(() => {
       setCopiedScriptId(null);
@@ -175,14 +181,22 @@ export const EditorView: React.FC<EditorViewProps> = ({
     setContextMenu(null);
   };
 
-  const handleExportTxt = (targetScript: ScriptItem) => {
+  const triggerTextDownload = (title: string, content: string) => {
+    const safeName = (title || 'script').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').replace(/\s+/g, '_').trim() || 'script';
+    const file = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(file);
     const element = document.createElement('a');
-    const file = new Blob([targetScript.text || ''], { type: 'text/plain' });
-    element.href = URL.createObjectURL(file);
-    element.download = `${targetScript.title.replace(/\s+/g, '_')}.txt`;
+    element.href = url;
+    element.download = `${safeName}.txt`;
     document.body.appendChild(element);
     element.click();
     document.body.removeChild(element);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    trackEvent('script_exported');
+  };
+
+  const handleExportTxt = (targetScript: ScriptItem) => {
+    triggerTextDownload(targetScript.title, targetScript.text || '');
     setContextMenu(null);
   };
 
@@ -198,11 +212,28 @@ export const EditorView: React.FC<EditorViewProps> = ({
         setContextMenu(null);
         setRenamingScriptId(null);
         setOpenControlPopover(null);
+        setShowFontSizeMenu(false);
+        setShowMicMenu(false);
+        setShowDocMenu(false);
+        setShowSidebarMenu(false);
       }
     };
     const handleWindowMouseDown = (e: MouseEvent) => {
-      if (controlToolbarRef.current && !controlToolbarRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (controlToolbarRef.current && !controlToolbarRef.current.contains(target)) {
         setOpenControlPopover(null);
+      }
+      if (fontSizeMenuRef.current && !fontSizeMenuRef.current.contains(target)) {
+        setShowFontSizeMenu(false);
+      }
+      if (micMenuRef.current && !micMenuRef.current.contains(target)) {
+        setShowMicMenu(false);
+      }
+      if (docMenuRef.current && !docMenuRef.current.contains(target)) {
+        setShowDocMenu(false);
+      }
+      if (sidebarMenuRef.current && !sidebarMenuRef.current.contains(target)) {
+        setShowSidebarMenu(false);
       }
     };
     window.addEventListener('keydown', handleWindowKeyDown);
@@ -260,7 +291,10 @@ export const EditorView: React.FC<EditorViewProps> = ({
   const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Current script item
-  const currentItem = activeScript || scripts.find((s) => s.id === activeScriptId) || scripts[0] || SAMPLE_SCRIPTS[0];
+  const currentItem = useMemo(
+    () => activeScript || scripts.find((s) => s.id === activeScriptId) || scripts[0] || createEmptyScript('fallback'),
+    [activeScript, scripts, activeScriptId]
+  );
 
   const [isPrompterRunning, setIsPrompterRunning] = useState(false);
 
@@ -285,41 +319,69 @@ export const EditorView: React.FC<EditorViewProps> = ({
     }
   }, [settings.playbackMode, settings.micEnabled, settings.theme]);
 
-  // Load displays, microphones, capture status & whisper status
+  // Load displays, capture status, whisper status & app version
   useEffect(() => {
     if (window.electronAPI) {
+      window.electronAPI.getAppVersion?.().then((v) => {
+        if (v) setAppVersion(v);
+      }).catch(() => {});
       window.electronAPI.getDisplays().then((d) => setDisplays(d)).catch(console.error);
       window.electronAPI.getCaptureStatus().then((s) => setCaptureStatus(s)).catch(console.error);
       window.electronAPI.getWhisperStatus().then((w) => setWhisperStatus(w)).catch(console.error);
 
-      const unsubState = window.electronAPI.onStateUpdate((s) => {
-        setLiveState((prev) => ({ ...prev, ...s }));
-      });
-      const unsubPrompterActive = (window.electronAPI as any)?.onPrompterActiveChanged?.((active: boolean) => {
+      const unsubPrompterActive = window.electronAPI.onPrompterActiveChanged?.((active: boolean) => {
         setIsPrompterRunning(active);
-        if (active && testCaptureRef.current) {
-          testCaptureRef.current.stop();
-          testCaptureRef.current = null;
-          updateVuMeter(0);
-          setIsTestSpeaking(false);
+        if (active) {
+          prompterStartTimeRef.current = Date.now();
+          if (testCaptureRef.current) {
+            testCaptureRef.current.stop();
+            testCaptureRef.current = null;
+            updateVuMeter(0);
+            setIsTestSpeaking(false);
+          }
+        } else {
+          setIsScreenPreviewActive(false);
+          if (prompterStartTimeRef.current !== null) {
+            const durationSec = Math.max(0, Math.round((Date.now() - prompterStartTimeRef.current) / 1000));
+            prompterStartTimeRef.current = null;
+            trackEvent('prompter_stopped', { duration_seconds: durationSec });
+          }
         }
       });
       return () => {
-        unsubState?.();
         unsubPrompterActive?.();
       };
     }
   }, [updateVuMeter]);
 
-  // Enumerate microphones
+  // Enumerate microphones and listen for device plug/unplug changes
   useEffect(() => {
-    AudioCapture.getMicrophones().then((mics) => {
-      setMicrophones(mics);
-      if (mics.length > 0 && !settings.audioDeviceId) {
-        updateSetting('audioDeviceId', mics[0].deviceId);
-      }
-    });
-  }, []);
+    let active = true;
+    const refreshMics = () => {
+      AudioCapture.getMicrophones().then((mics) => {
+        if (!active) return;
+        setMicrophones(mics);
+        if (mics.length > 0) {
+          setSettings((prev) => {
+            const stillPresent = prev.audioDeviceId && mics.some((m) => m.deviceId === prev.audioDeviceId);
+            if (!stillPresent) {
+              const nextId = mics[0].deviceId;
+              window.electronAPI?.updateSettings({ audioDeviceId: nextId });
+              return { ...prev, audioDeviceId: nextId };
+            }
+            return prev;
+          });
+        }
+      });
+    };
+
+    refreshMics();
+    navigator.mediaDevices?.addEventListener?.('devicechange', refreshMics);
+    return () => {
+      active = false;
+      navigator.mediaDevices?.removeEventListener?.('devicechange', refreshMics);
+    };
+  }, [setSettings]);
 
   // Local microphone activity monitor for test/preview in EditorView
   useEffect(() => {
@@ -371,16 +433,26 @@ export const EditorView: React.FC<EditorViewProps> = ({
   const seconds = estimatedSeconds % 60;
   const timeFormatted = `~${minutes} min ${seconds < 10 ? '0' : ''}${seconds} sec`;
 
-  const updateSetting = <K extends keyof PrompterSettings>(key: K, value: PrompterSettings[K]) => {
-    const updated = { ...settings, [key]: value };
-    setSettings(updated);
-    if (window.electronAPI) {
-      window.electronAPI.updateSettings({ [key]: value });
-    }
-  };
+  const updateSettings = useCallback(
+    (partial: Partial<PrompterSettings>) => {
+      setSettings((prev) => ({ ...prev, ...partial }));
+      if (window.electronAPI) {
+        window.electronAPI.updateSettings(partial);
+      }
+    },
+    [setSettings]
+  );
+
+  const updateSetting = useCallback(
+    <K extends keyof PrompterSettings>(key: K, value: PrompterSettings[K]) => {
+      updateSettings({ [key]: value } as Partial<PrompterSettings>);
+    },
+    [updateSettings]
+  );
 
   const handleCaptureToggle = (enabled: boolean) => {
     updateSetting('captureExclusion', enabled);
+    trackEvent('capture_exclusion_toggled', { enabled });
     if (window.electronAPI) {
       window.electronAPI.setCaptureExclusion(enabled).then((res) => {
         setCaptureStatus((prev) => ({
@@ -414,10 +486,12 @@ export const EditorView: React.FC<EditorViewProps> = ({
       const res = await window.electronAPI.startWhisper();
       const status = await window.electronAPI.getWhisperStatus();
       setWhisperStatus(status);
+      trackEvent('whisper_model_loaded', { success: Boolean(res?.success) });
       if (!res?.success && res?.error) {
         setWhisperLoadError(res.error);
       }
     } catch (err: any) {
+      trackEvent('whisper_model_loaded', { success: false });
       setWhisperLoadError(err?.message || 'Failed to load voice model');
     } finally {
       setIsLoadingWhisper(false);
@@ -468,10 +542,22 @@ export const EditorView: React.FC<EditorViewProps> = ({
   // Keyboard shortcut listener for Space (start prompter) and Esc
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+      const target = e.target as HTMLElement | null;
+      const isInteractive = Boolean(
+        target &&
+          (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(target.tagName) ||
+            target.isContentEditable ||
+            target.closest('button, a, select, [role="button"], [role="switch"]'))
+      );
 
-      if (e.code === 'Space' && !isInput && !e.repeat) {
+      if (
+        e.code === 'Space' &&
+        !isInteractive &&
+        !e.repeat &&
+        !showShortcutsModal &&
+        !contextMenu &&
+        !renamingScriptId
+      ) {
         e.preventDefault();
         handleStartPrompterAction();
       } else if (e.key === 'Escape') {
@@ -485,16 +571,16 @@ export const EditorView: React.FC<EditorViewProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleStartPrompterAction]);
+  }, [handleStartPrompterAction, showShortcutsModal, contextMenu, renamingScriptId]);
 
   // Selected microphone label
   const selectedMicName = useMemo(() => {
-    if (!settings.audioDeviceId) return 'Default (Realtek)';
+    if (!settings.audioDeviceId) return 'System Default';
     const found = microphones.find((m) => m.deviceId === settings.audioDeviceId);
     if (found && found.label) {
       return found.label.length > 20 ? found.label.slice(0, 18) + '...' : found.label;
     }
-    return 'Default (Realtek)';
+    return 'System Default';
   }, [settings.audioDeviceId, microphones]);
 
   // Text formatting insertion helper
@@ -591,7 +677,10 @@ export const EditorView: React.FC<EditorViewProps> = ({
           {/* Main Navigation Stack */}
           <nav className="space-y-1">
             <button
-              onClick={() => setActiveNav('script')}
+              onClick={() => {
+                setActiveNav('script');
+                trackEvent('nav_tab_viewed', { tab: 'script' });
+              }}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-all duration-150 cursor-pointer active:scale-[0.98] ${
                 activeNav === 'script'
                   ? 'bg-[#e6e8ed] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
@@ -603,19 +692,10 @@ export const EditorView: React.FC<EditorViewProps> = ({
             </button>
 
             <button
-              onClick={() => setActiveNav('presets')}
-              className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-all duration-150 cursor-pointer active:scale-[0.98] ${
-                activeNav === 'presets'
-                  ? 'bg-[#e6e8ed] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
-                  : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#1f1f23]'
-              }`}
-            >
-              <Layers className="w-4 h-4 stroke-[1.9]" />
-              <span>Presets</span>
-            </button>
-
-            <button
-              onClick={() => setActiveNav('settings')}
+              onClick={() => {
+                setActiveNav('settings');
+                trackEvent('nav_tab_viewed', { tab: 'settings' });
+              }}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-all duration-150 cursor-pointer active:scale-[0.98] ${
                 activeNav === 'settings'
                   ? 'bg-[#e6e8ed] dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
@@ -761,8 +841,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
             </div>
 
             {/* Version and Three Dots Menu */}
-            <div className="flex items-center justify-between px-2 text-[12px] text-[#9ca3af] dark:text-[#71717a] relative">
-              <span className="font-mono">v1.1.0</span>
+            <div ref={sidebarMenuRef} className="flex items-center justify-between px-2 text-[12px] text-[#9ca3af] dark:text-[#71717a] relative">
+              <span className="font-mono">v{appVersion}</span>
               <button
                 onClick={() => setShowSidebarMenu(!showSidebarMenu)}
                 className="p-1 rounded-md text-[#9ca3af] dark:text-[#71717a] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#1f1f23] transition-colors cursor-pointer"
@@ -785,7 +865,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   </button>
                   <button
                     onClick={() => {
-                      updateSetting('captureExclusion', !settings.captureExclusion);
+                      handleCaptureToggle(!settings.captureExclusion);
                       setShowSidebarMenu(false);
                     }}
                     className="w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] flex items-center gap-2 transition-colors cursor-pointer"
@@ -805,7 +885,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   </button>
                   <div className="h-px bg-[#e6e8ed] dark:bg-[#27272a] my-1" />
                   <div className="px-3 py-1 text-[10px] text-[#9ca3af] dark:text-[#71717a]">
-                    Flow v1.1.0 (Windows Native)
+                    Flow v{appVersion} (Windows Native)
                   </div>
                 </div>
               )}
@@ -855,7 +935,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
 
           {/* Right Header: More Menu */}
           <div className="flex items-center no-drag">
-            <div className="relative">
+            <div ref={docMenuRef} className="relative">
               <button
                 onClick={() => setShowDocMenu(!showDocMenu)}
                 className="w-7 h-7 flex items-center justify-center rounded-lg text-[#9ca3af] dark:text-[#71717a] hover:text-[#18181b] dark:hover:text-[#f4f4f5] hover:bg-[#eceef2] dark:hover:bg-[#1f1f23] transition-colors cursor-pointer"
@@ -867,7 +947,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 <div className="absolute right-0 top-8 w-48 bg-white dark:bg-[#1c1c1f] rounded-xl shadow-lg py-1.5 z-50 text-xs text-[#374151] dark:text-[#d4d4d8]">
                   <button
                     onClick={() => {
-                      navigator.clipboard.writeText(script);
+                      navigator.clipboard?.writeText(script).catch(() => {});
                       setShowDocMenu(false);
                     }}
                     className="w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] flex items-center gap-2 cursor-pointer transition-colors"
@@ -877,12 +957,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   </button>
                   <button
                     onClick={() => {
-                      const blob = new Blob([script], { type: 'text/plain;charset=utf-8' });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = `${currentItem.title.replace(/\s+/g, '_')}.txt`;
-                      a.click();
+                      triggerTextDownload(currentItem.title, script);
                       setShowDocMenu(false);
                     }}
                     className="w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] flex items-center gap-2 cursor-pointer transition-colors"
@@ -911,7 +986,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
           </div>
         </header>
 
-        {/* View Switching: Script (default) vs Presets vs Settings */}
+        {/* View Switching: Script (default) vs Settings */}
         {activeNav === 'script' && (
           <div className="flex-1 overflow-y-auto">
             <div className="flex flex-col min-h-full px-8 pt-5 pb-10 max-w-[680px] w-full mx-auto">
@@ -955,21 +1030,21 @@ export const EditorView: React.FC<EditorViewProps> = ({
             <div className="bg-[#f2f3f6] dark:bg-[#18181b] rounded-2xl p-1.5 px-3 flex items-center justify-between mb-6 relative transition-colors">
               {/* Left Toolbar Controls */}
               <div className="flex items-center">
-                {/* Font Size Selector Dropdown: "Aa 17px v" */}
-                <div className="relative">
+                {/* Font Size Selector Dropdown: "Aa 19px v" */}
+                <div ref={fontSizeMenuRef} className="relative">
                   <button
                     onClick={() => setShowFontSizeMenu(!showFontSizeMenu)}
                     className="flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-[#e6e8ed] dark:hover:bg-[#27272a] text-[13px] font-medium text-[#374151] dark:text-[#d4d4d8] cursor-pointer transition-all active:scale-[0.98]"
                   >
                     <span className="font-serif font-bold text-sm">Aa</span>
-                    <span>{settings.fontSize || 17}px</span>
+                    <span>{settings.fontSize || 19}px</span>
                     <ChevronDown className="w-3 h-3 text-[#6b7280] dark:text-[#a1a1aa]" />
                   </button>
 
                   {/* Font Size Dropdown Popover */}
                   {showFontSizeMenu && (
                     <div className="absolute left-0 top-9 w-24 bg-white dark:bg-[#1c1c1f] rounded-xl shadow-lg py-1 z-50 text-xs text-[#374151] dark:text-[#d4d4d8]">
-                      {[14, 15, 16, 17, 18, 20, 22, 24].map((sz) => (
+                      {[14, 15, 16, 17, 18, 19, 20, 22, 24].map((sz) => (
                         <button
                           key={sz}
                           onClick={() => {
@@ -977,7 +1052,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                             setShowFontSizeMenu(false);
                           }}
                           className={`w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] cursor-pointer transition-colors ${
-                            (settings.fontSize || 17) === sz ? 'font-bold bg-[#e6e8ed] dark:bg-[#27272a]' : ''
+                            (settings.fontSize || 19) === sz ? 'font-bold bg-[#e6e8ed] dark:bg-[#27272a]' : ''
                           }`}
                         >
                           {sz}px
@@ -1098,16 +1173,13 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <textarea
                 ref={editorTextareaRef}
                 value={script}
-                onChange={(e) => {
-                  setScript(e.target.value);
-                  onUpdateActiveScript?.({ text: e.target.value });
-                }}
+                onChange={(e) => setScript(e.target.value)}
                 style={{
-                  fontSize: `${settings.fontSize || 17}px`,
-                  lineHeight: `${settings.lineHeight || 1.7}`,
+                  fontSize: `${settings.fontSize || 19}px`,
+                  lineHeight: `${settings.lineHeight || 1.45}`,
                 }}
                 className="w-full flex-1 min-h-[380px] bg-transparent border-none outline-none resize-none text-[#27272a] dark:text-[#e4e4e7] font-normal leading-relaxed placeholder-[#9ca3af] dark:placeholder-[#52525b] selection:bg-[#dbeafe] dark:selection:bg-[#3f3f46] transition-colors"
-                placeholder="Type your presentation script here..."
+                placeholder="Type or paste your presentation script here..."
                 spellCheck={false}
               />
             </div>
@@ -1115,80 +1187,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
           </div>
         )}
 
-        {/* View B: Presets Gallery */}
-        {activeNav === 'presets' && (
-          <div className="flex-1 overflow-y-auto">
-            <div className="px-8 py-8 max-w-[680px] w-full mx-auto">
-            <h2 className="text-xl font-semibold tracking-tight text-[#18181b] dark:text-[#f4f4f5] mb-5">Presets</h2>
-
-            <div className="grid grid-cols-2 gap-3.5">
-              {[
-                {
-                  name: 'Executive Keynote',
-                  desc: 'Measured pace with voice sync.',
-                  wpm: 140,
-                  fontSize: 20,
-                  mode: 'voice',
-                  sens: 75,
-                },
-                {
-                  name: 'Fast Pitch / Demo',
-                  desc: 'Energetic pace for quick demos.',
-                  wpm: 185,
-                  fontSize: 18,
-                  mode: 'voice',
-                  sens: 70,
-                },
-                {
-                  name: 'Natural Creator',
-                  desc: 'Relaxed pacing with pause on silence.',
-                  wpm: 160,
-                  fontSize: 19,
-                  mode: 'voice',
-                  sens: 65,
-                },
-                {
-                  name: 'Steady Manual Scroll',
-                  desc: 'Fixed auto-scroll for strict timing.',
-                  wpm: 130,
-                  fontSize: 21,
-                  mode: 'manual',
-                  sens: 50,
-                },
-              ].map((p, i) => (
-                <div
-                  key={i}
-                  className="p-5 rounded-2xl bg-[#f5f6f8] dark:bg-[#151517] hover:bg-[#eceef2] dark:hover:bg-[#1b1b1e] transition-colors flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">{p.name}</span>
-                      <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white dark:bg-[#232327] text-[#374151] dark:text-[#d4d4d8]">
-                        {p.wpm} WPM
-                      </span>
-                    </div>
-                    <p className="text-xs text-[#6b7280] dark:text-[#a1a1aa] leading-relaxed mb-4">{p.desc}</p>
-                  </div>
-                  <button
-                    onClick={() => {
-                      updateSetting('speed', p.wpm);
-                      updateSetting('fontSize', p.fontSize);
-                      updateSetting('playbackMode', p.mode as any);
-                      updateSetting('voiceSensitivity', p.sens);
-                      setActiveNav('script');
-                    }}
-                    className="w-full py-2 bg-[#2563eb] hover:bg-[#1d4ed8] dark:bg-sky-500 dark:hover:bg-sky-400 text-white text-xs font-medium rounded-xl transition-all cursor-pointer active:scale-[0.98]"
-                  >
-                    Apply Preset
-                  </button>
-                </div>
-              ))}
-            </div>
-            </div>
-          </div>
-        )}
-
-        {/* View C: App Settings */}
+        {/* View B: App Settings */}
         {activeNav === 'settings' && (() => {
           const notchWidth = settings.width || 560;
           const notchHeight = settings.height || 152;
@@ -1261,11 +1260,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                     settings={{ ...settings, playbackMode: 'manual' }}
                     isPreview={true}
                     initialPlaying={true}
-                    onUpdateSettings={(partial) => {
-                      const updated = { ...settings, ...partial };
-                      setSettings(updated);
-                      window.electronAPI?.updateSettings(partial);
-                    }}
+                    onUpdateSettings={updateSettings}
                   />
                 </div>
               </div>
@@ -1889,6 +1884,57 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 </button>
               )}
             </div>
+
+            {/* Anonymous Analytics Opt-Out */}
+            <div className="p-5 rounded-2xl bg-[#f5f6f8] dark:bg-[#151517] flex items-center justify-between transition-colors">
+              <div>
+                <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Anonymous Usage Analytics</h3>
+                <p className="text-xs text-[#6b7280] dark:text-[#a1a1aa] mt-0.5">
+                  Share anonymous feature usage via PostHog. Scripts and audio are never collected.
+                </p>
+              </div>
+              <div
+                onClick={() => {
+                  const next = settings.analyticsEnabled === false;
+                  if (!next) {
+                    trackEvent('analytics_preference_changed', { enabled: false });
+                  }
+                  updateSetting('analyticsEnabled', next);
+                  if (next) {
+                    trackEvent('analytics_preference_changed', { enabled: true });
+                  }
+                }}
+                className={`w-10 h-6 rounded-full transition-colors cursor-pointer relative shrink-0 ${
+                  settings.analyticsEnabled !== false ? 'bg-[#2563eb] dark:bg-sky-500' : 'bg-zinc-300 dark:bg-zinc-700'
+                }`}
+              >
+                <div
+                  className={`w-5 h-5 bg-white rounded-full absolute top-0.5 transition-transform ${
+                    settings.analyticsEnabled !== false ? 'translate-x-4.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </div>
+            </div>
+
+            {/* Footer Credits */}
+            <div className="pt-2 pb-4 text-center text-xs text-[#9ca3af] dark:text-[#71717a]">
+              Built by{' '}
+              <a
+                href="https://ayazkhan.me"
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => {
+                  if (window.electronAPI?.openExternal) {
+                    e.preventDefault();
+                    window.electronAPI.openExternal('https://ayazkhan.me');
+                  }
+                }}
+                className="font-medium text-[#374151] dark:text-[#d4d4d8] hover:text-[#2563eb] dark:hover:text-sky-400 underline underline-offset-2 transition-colors"
+              >
+                Ayaz
+              </a>{' '}
+              with Claude (mostly Claude, honestly)
+            </div>
             </div>
           </div>
           );
@@ -1989,7 +2035,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
           {/* 3 & 4. Microphone Selector & VU Meter (Only shown in Voice Follow mode) */}
           {settings.playbackMode === 'voice' && (
             <>
-              <div className="relative">
+              <div ref={micMenuRef} className="relative">
                 <div className="flex items-center justify-between py-0.5">
                   <div className="flex items-center gap-2">
                     <button
@@ -2057,7 +2103,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                         </button>
                       ))
                     ) : (
-                      <div className="px-3 py-1.5 text-xs text-[#9ca3af] dark:text-[#71717a]">Default (Realtek Audio)</div>
+                      <div className="px-3 py-1.5 text-xs text-[#9ca3af] dark:text-[#71717a]">System Default Microphone</div>
                     )}
                   </div>
                 )}

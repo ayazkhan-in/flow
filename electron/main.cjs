@@ -1,8 +1,14 @@
-const { app, BrowserWindow, ipcMain, screen, globalShortcut, session, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, globalShortcut, session, Tray, Menu, nativeImage, shell } = require('electron');
 const path = require('path');
-const { execFileSync } = require('child_process');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 const { WhisperManager } = require('./whisperManager.cjs');
+
+// Ensure only a single instance of Flow runs at once (prevents port & hotkey conflicts)
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
 
 const whisperManager = new WhisperManager();
 
@@ -28,9 +34,15 @@ let currentSettings = {
   notchGlow: false,
   theme: 'light',
   playbackMode: 'voice', // 'manual' | 'voice'
-  micEnabled: true, // microphone active by default in voice mode
+  micEnabled: true,
   audioDeviceId: '',
   voiceSensitivity: 70,
+  updateSpeed: 300,
+  autoSkipAhead: true,
+  pauseOnSilence: true,
+  leadWords: 3,
+  whisperModel: 'tiny',
+  analyticsEnabled: true,
 };
 let currentScript = '';
 let isOverlayActive = false;
@@ -39,13 +51,99 @@ let isOverlayDropdownExpanded = false;
 const OVERLAY_CARD_HEIGHT = 152;
 const OVERLAY_SHADOW_PAD_X = 16;
 const OVERLAY_SHADOW_PAD_BOTTOM = 18;
+const MAX_SCRIPT_CHARS = 500_000;
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+const ALLOWED_ACTIONS = new Set(['stop', 'close-overlay', 'toggle-play', 'restart', 'speed-up', 'speed-down']);
 
 const distIndexPath = path.join(__dirname, '..', 'dist', 'index.html');
-const useDist = fs.existsSync(distIndexPath) && !process.env.VITE_DEV_SERVER_URL;
+const useDist = app.isPackaged || (fs.existsSync(distIndexPath) && !process.env.VITE_DEV_SERVER_URL);
 const devServerUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
-const appIconPath = fs.existsSync(path.join(__dirname, '..', 'public', 'flow-app-logo.png'))
-  ? path.join(__dirname, '..', 'public', 'flow-app-logo.png')
-  : path.join(__dirname, '..', 'dist', 'flow-app-logo.png');
+const distFileUrlPrefix = pathToFileURL(distIndexPath).href;
+
+const appIconCandidates = [
+  path.join(__dirname, '..', 'dist', 'flow-app-logo.png'),
+  path.join(__dirname, '..', 'public', 'flow-app-logo.png'),
+  process.resourcesPath ? path.join(process.resourcesPath, 'flow-app-logo.png') : '',
+].filter(Boolean);
+const appIconPath = appIconCandidates.find((p) => fs.existsSync(p)) || appIconCandidates[0];
+
+function isAppOriginUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  if (useDist) {
+    return rawUrl.startsWith(distFileUrlPrefix);
+  }
+  try {
+    const target = new URL(rawUrl);
+    const devOrigin = new URL(devServerUrl);
+    return target.origin === devOrigin.origin;
+  } catch {
+    return false;
+  }
+}
+
+function clampNum(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function sanitizeSettings(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return {};
+  }
+  const clean = {};
+
+  if (input.speed !== undefined) clean.speed = clampNum(input.speed, 60, 280, currentSettings.speed);
+  if (input.fontSize !== undefined) clean.fontSize = clampNum(input.fontSize, 12, 36, currentSettings.fontSize);
+  if (['plus-jakarta', 'geist', 'inter', 'system'].includes(input.fontFamily)) {
+    clean.fontFamily = input.fontFamily;
+  }
+  if (input.fontWeight !== undefined) clean.fontWeight = clampNum(input.fontWeight, 400, 700, currentSettings.fontWeight);
+  if (['left', 'center', 'right'].includes(input.textAlign)) {
+    clean.textAlign = input.textAlign;
+  }
+  if (input.lineHeight !== undefined) clean.lineHeight = clampNum(input.lineHeight, 1.1, 2.2, currentSettings.lineHeight);
+  if (input.letterSpacing !== undefined) clean.letterSpacing = clampNum(input.letterSpacing, -2, 6, currentSettings.letterSpacing);
+  if (input.opacity !== undefined) clean.opacity = clampNum(input.opacity, 25, 100, currentSettings.opacity);
+  if (input.width !== undefined) clean.width = clampNum(input.width, 380, 900, currentSettings.width);
+  if (input.height !== undefined) clean.height = clampNum(input.height, 115, 280, currentSettings.height);
+  if (input.topOffset !== undefined) clean.topOffset = clampNum(input.topOffset, 0, 80, currentSettings.topOffset);
+  if (input.displayId !== undefined && Number.isFinite(Number(input.displayId))) {
+    clean.displayId = Number(input.displayId);
+  }
+  if (typeof input.captureExclusion === 'boolean') clean.captureExclusion = input.captureExclusion;
+  if (typeof input.highlightActiveLine === 'boolean') clean.highlightActiveLine = input.highlightActiveLine;
+  if (typeof input.showTimeRemaining === 'boolean') clean.showTimeRemaining = input.showTimeRemaining;
+  if (typeof input.notchGlow === 'boolean') clean.notchGlow = input.notchGlow;
+  if (input.theme === 'light' || input.theme === 'dark') clean.theme = input.theme;
+  if (input.playbackMode === 'manual' || input.playbackMode === 'voice') clean.playbackMode = input.playbackMode;
+  if (typeof input.micEnabled === 'boolean') clean.micEnabled = input.micEnabled;
+  if (typeof input.audioDeviceId === 'string') clean.audioDeviceId = input.audioDeviceId.slice(0, 256);
+  if (input.voiceSensitivity !== undefined) {
+    clean.voiceSensitivity = clampNum(input.voiceSensitivity, 1, 100, currentSettings.voiceSensitivity);
+  }
+  if (input.updateSpeed !== undefined) {
+    clean.updateSpeed = clampNum(input.updateSpeed, 100, 1500, currentSettings.updateSpeed);
+  }
+  if (typeof input.autoSkipAhead === 'boolean') clean.autoSkipAhead = input.autoSkipAhead;
+  if (typeof input.pauseOnSilence === 'boolean') clean.pauseOnSilence = input.pauseOnSilence;
+  if (input.leadWords !== undefined) clean.leadWords = clampNum(input.leadWords, 0, 10, currentSettings.leadWords);
+  if (input.whisperModel === 'tiny' || input.whisperModel === 'base') clean.whisperModel = input.whisperModel;
+  if (typeof input.analyticsEnabled === 'boolean') clean.analyticsEnabled = input.analyticsEnabled;
+
+  return clean;
+}
+
+function hardenWebContents(win) {
+  if (!win || win.isDestroyed()) return;
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!isAppOriginUrl(targetUrl)) {
+      event.preventDefault();
+      console.warn('[Security] Blocked unexpected navigation to:', targetUrl);
+    }
+  });
+}
 
 let win32AffinityFunc = null;
 let win32GetAffinityFunc = null;
@@ -67,7 +165,6 @@ function applyCaptureExclusion(win, enable = true) {
     return { supported: false, active: false, message: 'Window not available' };
   }
 
-  // First apply Electron's built-in content protection
   try {
     win.setContentProtection(enable);
   } catch (e) {
@@ -97,7 +194,6 @@ function applyCaptureExclusion(win, enable = true) {
       verifiedAffinity = out[0];
     }
 
-    console.log(`[Native] SetWindowDisplayAffinity(HWND=${ptr}, Affinity=${affinity}) -> ${ok}, Verified=${verifiedAffinity}`);
     return {
       supported: true,
       active: ok && (verifiedAffinity === 17 || (verifiedAffinity === 0 && !enable)),
@@ -193,7 +289,6 @@ function destroyPrompterTray() {
 }
 
 function createMainWindow() {
-  console.log('[Window] Creating mainWindow...');
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 820,
@@ -209,8 +304,13 @@ function createMainWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
     },
   });
+
+  hardenWebContents(mainWindow);
 
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('window-maximize-changed', true);
@@ -221,7 +321,6 @@ function createMainWindow() {
   });
 
   mainWindow.webContents.on('did-finish-load', () => {
-    console.log('[Window] mainWindow loaded web content successfully!');
     // Pre-warm hidden overlay window so teleprompter opens with zero delay
     if (!overlayWindow || overlayWindow.isDestroyed()) {
       createOverlayWindow();
@@ -233,26 +332,22 @@ function createMainWindow() {
   });
 
   if (useDist) {
-    console.log('[Window] Loading from file:', distIndexPath);
     mainWindow.loadFile(distIndexPath, {
       query: { view: 'editor' },
     });
   } else {
-    console.log('[Window] Loading from dev server:', devServerUrl);
     mainWindow.loadURL(`${devServerUrl}?view=editor`);
   }
 
-  mainWindow.show();
-  mainWindow.focus();
-
   mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
-    mainWindow.focus();
+    mainWindow?.show();
+    mainWindow?.focus();
   });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
     destroyPrompterTray();
+    whisperManager.stop();
     if (overlayWindow && !overlayWindow.isDestroyed()) {
       overlayWindow.close();
     }
@@ -283,9 +378,13 @@ function createOverlayWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
     },
   });
 
+  hardenWebContents(overlayWindow);
   overlayWindow.setAlwaysOnTop(true, 'screen-saver', 1);
 
   if (useDist) {
@@ -304,35 +403,30 @@ function createOverlayWindow() {
 function registerGlobalHotkeys() {
   unregisterGlobalHotkeys();
   try {
-    // Global pause/resume toggle: Alt+Space
     globalShortcut.register('Alt+Space', () => {
       if (overlayWindow && !overlayWindow.isDestroyed() && isOverlayActive) {
         overlayWindow.webContents.send('prompter-action', 'toggle-play');
       }
     });
 
-    // Global speed increase: Alt+Up
     globalShortcut.register('Alt+Up', () => {
       if (overlayWindow && !overlayWindow.isDestroyed() && isOverlayActive) {
         overlayWindow.webContents.send('prompter-action', 'speed-up');
       }
     });
 
-    // Global speed decrease: Alt+Down
     globalShortcut.register('Alt+Down', () => {
       if (overlayWindow && !overlayWindow.isDestroyed() && isOverlayActive) {
         overlayWindow.webContents.send('prompter-action', 'speed-down');
       }
     });
 
-    // Global restart: Alt+R
     globalShortcut.register('Alt+R', () => {
       if (overlayWindow && !overlayWindow.isDestroyed() && isOverlayActive) {
         overlayWindow.webContents.send('prompter-action', 'restart');
       }
     });
 
-    // Global stop / return to editor: Alt+Escape
     globalShortcut.register('Alt+Escape', () => {
       stopPrompterSession();
     });
@@ -369,27 +463,37 @@ function stopPrompterSession() {
   }
 }
 
-app.whenReady().then(() => {
-  // Grant microphone access without blocking permission prompts
-  if (session && session.defaultSession) {
-    session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
-      if (permission === 'media') return true;
-      return true;
-    });
-    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-      if (permission === 'media') return callback(true);
-      return callback(true);
-    });
-  }
-
-  createMainWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow();
+if (gotSingleInstanceLock) {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
     }
   });
-});
+
+  app.whenReady().then(() => {
+    // Restrict permissions strictly to microphone ('media') for our app origin only
+    if (session && session.defaultSession) {
+      session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+        if (!isAppOriginUrl(webContents?.getURL())) return false;
+        return permission === 'media';
+      });
+      session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+        if (!isAppOriginUrl(webContents?.getURL())) return callback(false);
+        return callback(permission === 'media');
+      });
+    }
+
+    createMainWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createMainWindow();
+      }
+    });
+  });
+}
 
 app.on('will-quit', () => {
   unregisterGlobalHotkeys();
@@ -404,6 +508,20 @@ app.on('window-all-closed', () => {
 });
 
 // IPC Handlers
+ipcMain.handle('get-app-version', () => app.getVersion());
+
+ipcMain.handle('open-external', async (_event, targetUrl) => {
+  if (typeof targetUrl !== 'string') return false;
+  try {
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol !== 'https:') return false;
+    await shell.openExternal(parsed.toString());
+    return true;
+  } catch {
+    return false;
+  }
+});
+
 ipcMain.handle('get-displays', () => {
   const displays = screen.getAllDisplays();
   const primaryId = screen.getPrimaryDisplay().id;
@@ -430,11 +548,12 @@ ipcMain.handle('get-capture-status', () => {
 });
 
 ipcMain.handle('set-capture-exclusion', (_event, enabled) => {
-  currentSettings.captureExclusion = enabled;
+  const flag = Boolean(enabled);
+  currentSettings.captureExclusion = flag;
   if (overlayWindow && !overlayWindow.isDestroyed()) {
-    return applyCaptureExclusion(overlayWindow, enabled);
+    return applyCaptureExclusion(overlayWindow, flag);
   }
-  return { success: true, message: `Capture exclusion set to ${enabled}` };
+  return { success: true, message: `Capture exclusion set to ${flag}` };
 });
 
 ipcMain.handle('get-prompter-data', () => {
@@ -446,29 +565,29 @@ ipcMain.handle('get-prompter-data', () => {
 });
 
 ipcMain.handle('start-prompter', (_event, payload) => {
-  currentScript = payload.script;
-  if (payload.settings) {
-    currentSettings = { ...currentSettings, ...payload.settings };
+  if (payload && typeof payload.script === 'string') {
+    currentScript = payload.script.slice(0, MAX_SCRIPT_CHARS);
+  } else {
+    currentScript = '';
+  }
+  if (payload && payload.settings) {
+    currentSettings = { ...currentSettings, ...sanitizeSettings(payload.settings) };
   }
   isOverlayActive = true;
+  isOverlayDropdownExpanded = false;
 
   if (!overlayWindow || overlayWindow.isDestroyed()) {
     createOverlayWindow();
   }
 
-  // Position overlay on selected display
   const { x, y, width, height } = getOverlayBounds();
   overlayWindow.setResizable(true);
   overlayWindow.setBounds({ x, y, width, height });
   overlayWindow.setResizable(false);
   overlayWindow.setAlwaysOnTop(true, 'screen-saver', 1);
 
-  // Apply privacy capture exclusion
-  if (currentSettings.captureExclusion !== false) {
-    applyCaptureExclusion(overlayWindow, true);
-  }
+  applyCaptureExclusion(overlayWindow, currentSettings.captureExclusion !== false);
 
-  // Show overlay first, then trigger init so the entrance animation plays on-screen from frame 0
   overlayWindow.show();
   overlayWindow.focus();
 
@@ -481,7 +600,6 @@ ipcMain.handle('start-prompter', (_event, payload) => {
   registerGlobalHotkeys();
   createPrompterTray();
 
-  // Hide main window after overlay is visible so there's zero blank gap
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('prompter-active-changed', true);
     mainWindow.hide();
@@ -492,11 +610,16 @@ ipcMain.handle('start-prompter', (_event, payload) => {
 
 ipcMain.handle('set-preview-overlay', (_event, payload) => {
   const enabled = Boolean(payload?.enabled);
-  if (payload?.script !== undefined) currentScript = payload.script;
-  if (payload?.settings) currentSettings = { ...currentSettings, ...payload.settings };
+  if (typeof payload?.script === 'string') {
+    currentScript = payload.script.slice(0, MAX_SCRIPT_CHARS);
+  }
+  if (payload?.settings) {
+    currentSettings = { ...currentSettings, ...sanitizeSettings(payload.settings) };
+  }
 
   if (!enabled) {
     isOverlayActive = false;
+    isOverlayDropdownExpanded = false;
     if (overlayWindow && !overlayWindow.isDestroyed()) {
       overlayWindow.webContents.send('prompter-action', 'stop');
       overlayWindow.webContents.send('prompter-active-changed', false);
@@ -506,6 +629,7 @@ ipcMain.handle('set-preview-overlay', (_event, payload) => {
   }
 
   isOverlayActive = true;
+  isOverlayDropdownExpanded = false;
   if (!overlayWindow || overlayWindow.isDestroyed()) {
     createOverlayWindow();
   }
@@ -516,9 +640,7 @@ ipcMain.handle('set-preview-overlay', (_event, payload) => {
   overlayWindow.setResizable(false);
   overlayWindow.setAlwaysOnTop(true, 'screen-saver', 1);
 
-  if (currentSettings.captureExclusion !== false) {
-    applyCaptureExclusion(overlayWindow, true);
-  }
+  applyCaptureExclusion(overlayWindow, currentSettings.captureExclusion !== false);
 
   overlayWindow.showInactive();
   overlayWindow.webContents.send('prompter-init', {
@@ -547,9 +669,13 @@ ipcMain.handle('set-overlay-expanded', (_event, expanded) => {
 });
 
 ipcMain.handle('update-settings', (_event, newSettings) => {
-  currentSettings = { ...currentSettings, ...newSettings };
+  const sanitized = sanitizeSettings(newSettings);
+  if (Object.keys(sanitized).length === 0) {
+    return { success: true };
+  }
 
-  // If overlay is active, adjust its bounds or properties
+  currentSettings = { ...currentSettings, ...sanitized };
+
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     const { x, y, width, height } = getOverlayBounds();
     overlayWindow.setResizable(true);
@@ -557,14 +683,14 @@ ipcMain.handle('update-settings', (_event, newSettings) => {
     overlayWindow.setResizable(false);
     overlayWindow.webContents.send('prompter-settings-update', currentSettings);
 
-    if (newSettings.captureExclusion !== undefined) {
-      applyCaptureExclusion(overlayWindow, newSettings.captureExclusion);
+    if (sanitized.captureExclusion !== undefined) {
+      applyCaptureExclusion(overlayWindow, sanitized.captureExclusion);
     }
   }
 
   if (mainWindow && !mainWindow.isDestroyed()) {
-    if (newSettings.theme) {
-      mainWindow.setBackgroundColor(newSettings.theme === 'dark' ? '#09090b' : '#f5f6f8');
+    if (sanitized.theme) {
+      mainWindow.setBackgroundColor(sanitized.theme === 'dark' ? '#09090b' : '#f5f6f8');
     }
     mainWindow.webContents.send('prompter-settings-update', currentSettings);
   }
@@ -573,17 +699,24 @@ ipcMain.handle('update-settings', (_event, newSettings) => {
 });
 
 ipcMain.handle('sync-state', (_event, state) => {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) {
+    return { success: false };
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('prompter-state-update', state);
   }
   return { success: true };
 });
 
-ipcMain.handle('send-action', (_event, { action, payload }) => {
+ipcMain.handle('send-action', (_event, payload) => {
+  const action = payload?.action;
+  if (typeof action !== 'string' || !ALLOWED_ACTIONS.has(action)) {
+    return { success: false };
+  }
   if (action === 'stop' || action === 'close-overlay') {
     stopPrompterSession();
   } else if (overlayWindow && !overlayWindow.isDestroyed()) {
-    overlayWindow.webContents.send('prompter-action', action, payload);
+    overlayWindow.webContents.send('prompter-action', action, payload?.payload);
   }
   return { success: true };
 });
@@ -625,11 +758,18 @@ ipcMain.handle('whisper-start', async () => {
   return await whisperManager.start();
 });
 
-ipcMain.handle('whisper-stop', () => {
-  whisperManager.stop();
+ipcMain.handle('whisper-stop', async () => {
+  await whisperManager.stop();
   return { success: true };
 });
 
 ipcMain.handle('whisper-transcribe', async (_event, wavBuffer, prompt) => {
-  return await whisperManager.transcribe(wavBuffer, prompt);
+  if (!wavBuffer || typeof wavBuffer.byteLength !== 'number') {
+    return { success: false, error: 'Invalid audio payload', text: '', latencyMs: 0 };
+  }
+  if (wavBuffer.byteLength <= 44 || wavBuffer.byteLength > MAX_AUDIO_BYTES) {
+    return { success: false, error: 'Audio payload out of bounds', text: '', latencyMs: 0 };
+  }
+  const safePrompt = typeof prompt === 'string' ? prompt.slice(0, 512) : '';
+  return await whisperManager.transcribe(wavBuffer, safePrompt);
 });

@@ -20,6 +20,7 @@ export class AudioCapture {
   private processorNode: ScriptProcessorNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private analyserNode: AnalyserNode | null = null;
+  private muteNode: GainNode | null = null;
 
   // Concurrency & Cancellation tracking
   private currentSessionId: number = 0;
@@ -210,10 +211,10 @@ export class AudioCapture {
       this.sourceNode.connect(this.processorNode);
 
       // Connect through a zero-gain node to keep processor active without speaker output
-      const muteNode = this.audioContext.createGain();
-      muteNode.gain.value = 0;
-      this.processorNode.connect(muteNode);
-      muteNode.connect(this.audioContext.destination);
+      this.muteNode = this.audioContext.createGain();
+      this.muteNode.gain.value = 0;
+      this.processorNode.connect(this.muteNode);
+      this.muteNode.connect(this.audioContext.destination);
 
       // Start real-time 60fps meter loop
       this.startMeterLoop(sessionId);
@@ -300,9 +301,11 @@ export class AudioCapture {
         this.callbacks.onSpeechStateChange?.(true);
       }
 
-      // Accumulate speech samples
-      this.speechBuffer.push(new Float32Array(samples));
-      this.totalBufferedSamples += samples.length;
+      // Accumulate speech samples (cap buffer at 15 seconds to bound memory)
+      if (this.totalBufferedSamples < 16000 * 15) {
+        this.speechBuffer.push(new Float32Array(samples));
+        this.totalBufferedSamples += samples.length;
+      }
 
       // In continuous speech, emit chunk when max duration reached
       const bufferedDurationMs = (this.totalBufferedSamples / 16000) * 1000;
@@ -367,8 +370,11 @@ export class AudioCapture {
    * Resample arbitrary input sample rate to 16,000Hz
    */
   private resampleTo16k(input: Float32Array, inputRate: number): Float32Array {
+    if (input.length === 0 || inputRate <= 0) {
+      return new Float32Array(0);
+    }
     const ratio = inputRate / 16000;
-    const newLength = Math.round(input.length / ratio);
+    const newLength = Math.max(1, Math.round(input.length / ratio));
     const result = new Float32Array(newLength);
 
     for (let i = 0; i < newLength; i++) {
@@ -449,9 +455,17 @@ export class AudioCapture {
 
     if (this.processorNode) {
       try {
+        this.processorNode.onaudioprocess = null;
         this.processorNode.disconnect();
       } catch {}
       this.processorNode = null;
+    }
+
+    if (this.muteNode) {
+      try {
+        this.muteNode.disconnect();
+      } catch {}
+      this.muteNode = null;
     }
 
     if (this.analyserNode) {

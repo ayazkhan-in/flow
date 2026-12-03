@@ -48,7 +48,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   sendAction: (action, payload) => ipcRenderer.invoke('send-action', { action, payload }),
 
-  // Window Management
+  // Window Management & App Metadata
+  getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  openExternal: (url) => ipcRenderer.invoke('open-external', url),
   minimizeWindow: () => ipcRenderer.invoke('minimize-window'),
   maximizeWindow: () => ipcRenderer.invoke('maximize-window'),
   closeApp: () => ipcRenderer.invoke('close-app'),

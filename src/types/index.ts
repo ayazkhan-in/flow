@@ -35,6 +35,7 @@ export interface PrompterSettings {
   pauseOnSilence?: boolean;
   leadWords?: number; // Reading eye-lead: words ahead of speech to offset detection latency (default: 3)
   whisperModel?: 'tiny' | 'base'; // Local offline model (tiny.en recommended for real-time speed)
+  analyticsEnabled?: boolean; // Opt-in/out for anonymous PostHog telemetry
 }
 
 export interface DisplayInfo {
@@ -110,6 +111,8 @@ export interface ElectronAPI {
   onActionTriggered: (callback: (action: string) => void) => () => void;
   onPrompterActiveChanged?: (callback: (active: boolean) => void) => () => void;
   sendAction: (action: string, payload?: any) => Promise<void>;
+  getAppVersion?: () => Promise<string>;
+  openExternal?: (url: string) => Promise<boolean>;
   minimizeWindow: () => Promise<void>;
   maximizeWindow?: () => Promise<void>;
   closeApp: () => Promise<void>;
