@@ -33,7 +33,7 @@ interface DynamicIslandPrompterProps {
     matchingStatus?: 'waiting' | 'matched' | 'holding' | 'skipped';
     lastTranscript?: string;
     matchedText?: string;
-    whisperLatencyMs?: number;
+    voiceLatencyMs?: number;
   }) => void;
 }
 
@@ -59,14 +59,15 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
   const isSpeakingRef = useRef(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isModelLoaded, setIsModelLoaded] = useState<boolean>(
-    () => isPreview || !window.electronAPI?.getWhisperStatus
+    () => isPreview || !window.electronAPI?.getVoiceStatus
   );
   const [isLoadingModel, setIsLoadingModel] = useState(false);
+  const isLoadingModelRef = useRef(false);
   const [voiceStatus, setVoiceStatus] = useState<'idle' | 'listening' | 'transcribing' | 'paused' | 'error'>('idle');
   const [matchingStatus, setMatchingStatus] = useState<'waiting' | 'matched' | 'holding' | 'skipped'>('waiting');
   const [lastTranscript, setLastTranscript] = useState('');
   const [matchedText, setMatchedText] = useState('');
-  const [whisperLatencyMs, setWhisperLatencyMs] = useState(0);
+  const [voiceLatencyMs, setVoiceLatencyMs] = useState(0);
 
   // Clean script text and split into words (no hardcoded demo fallback)
   const words = useMemo(() => {
@@ -85,10 +86,21 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     scriptMatcherRef.current.setScript(script);
   }, [script]);
 
-  // Audio capture instance
+  // Audio capture & decoupled spoken-word cursor refs
   const audioCaptureRef = useRef<AudioCapture | null>(null);
   const currentWordIndexRef = useRef(currentWordIndex);
   currentWordIndexRef.current = currentWordIndex;
+  const spokenWordIndexRef = useRef(0);
+
+  // Keep reading lead target in sync if user adjusts leadWords mid-session
+  useEffect(() => {
+    if (settings.playbackMode === 'voice' && hasMatchedSpeechRef.current && totalWords > 0) {
+      const lead = Math.max(0, settings.leadWords ?? 3);
+      const nextTarget = Math.min(totalWords - 1, spokenWordIndexRef.current + lead);
+      targetWordIndexRef.current = nextTarget;
+      setTargetWordIndex(nextTarget);
+    }
+  }, [settings.leadWords, settings.playbackMode, totalWords]);
 
   // Words per minute timing for Manual mode
   const msPerWord = Math.max((60 / Math.max(settings.speed, 60)) * 1000, 150);
@@ -329,18 +341,44 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
             }
           } else {
             // Voice follow mode: sweep smoothly across letters toward confirmed target word
-            const targetFloat = hasMatchedSpeechRef.current
+            const updateMs = Math.max(50, Math.min(1000, settingsRef.current.updateSpeed ?? 150));
+            const speedScale = Math.max(0.55, Math.min(2.6, 220 / updateMs));
+
+            let targetFloat = hasMatchedSpeechRef.current
               ? Math.min(total - 0.001, targetWordIndexRef.current + 0.995)
               : 0;
+
+            // Optional gentle coasting when pauseOnSilence is disabled
+            if (
+              settingsRef.current.pauseOnSilence === false &&
+              hasMatchedSpeechRef.current &&
+              !isSpeakingRef.current
+            ) {
+              const leashMax = Math.min(
+                total - 0.001,
+                spokenWordIndexRef.current + Math.max(2, (settingsRef.current.leadWords ?? 3) + 3)
+              );
+              if (floatIndexRef.current < leashMax) {
+                const coastWordsPerSec = (1000 / msPerWordRef.current) * 0.55;
+                targetFloat = Math.min(leashMax, Math.max(targetFloat, floatIndexRef.current + coastWordsPerSec * dt));
+              }
+            }
+
             if (floatIndexRef.current < targetFloat) {
               const remaining = targetFloat - floatIndexRef.current;
-              const sweepRate = Math.max(2.6, Math.min(12, remaining * 4.8));
+              const sweepRate = Math.max(2.8, Math.min(16, remaining * 5.2)) * speedScale;
               floatIndexRef.current = Math.min(targetFloat, floatIndexRef.current + sweepRate * dt);
-              const newInt = Math.min(total - 1, Math.floor(floatIndexRef.current));
-              currentWordIndexRef.current = newInt;
-              if (newInt >= total - 1) {
-                setCurrentWordIndex(total - 1);
-              }
+            } else if (hasMatchedSpeechRef.current && floatIndexRef.current > targetFloat + 0.5) {
+              // Smoothly glide backward on confirmed re-read re-sync
+              const excess = floatIndexRef.current - targetFloat;
+              const backRate = Math.max(4, Math.min(16, excess * 6)) * speedScale;
+              floatIndexRef.current = Math.max(targetFloat, floatIndexRef.current - backRate * dt);
+            }
+
+            const newInt = Math.min(total - 1, Math.floor(floatIndexRef.current));
+            currentWordIndexRef.current = newInt;
+            if (newInt >= total - 1 && spokenWordIndexRef.current >= total - 1) {
+              setCurrentWordIndex(total - 1);
             }
           }
         }
@@ -431,84 +469,6 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     }, 1800);
   }, []);
 
-  // Single-flight serialized transcription queue: prevents requests from colliding on whisper-server
-  const isTranscribingRef = useRef(false);
-  const pendingChunkRef = useRef<{ wav: Uint8Array; prompt: string } | null>(null);
-
-  const processAudioChunk = useCallback(async (wavBuffer: Uint8Array, promptContext: string) => {
-    if (!window.electronAPI?.transcribeAudio) return;
-
-    if (isTranscribingRef.current) {
-      pendingChunkRef.current = { wav: wavBuffer, prompt: promptContext };
-      return;
-    }
-
-    isTranscribingRef.current = true;
-    setVoiceStatus('transcribing');
-
-    try {
-      const res = await window.electronAPI.transcribeAudio(wavBuffer, promptContext);
-      if (res.notLoaded) {
-        setIsModelLoaded(false);
-        setVoiceStatus('idle');
-        return;
-      }
-      if (res.success && res.text) {
-        const text = res.text.trim();
-        setLastTranscript(text);
-        setWhisperLatencyMs(res.latencyMs);
-
-        const matchResult = scriptMatcherRef.current.match(text, currentWordIndexRef.current);
-        setMatchingStatus(matchResult.status);
-
-        const allowSkip = settings.autoSkipAhead !== false;
-        if (matchResult.status === 'matched' || (matchResult.status === 'skipped' && allowSkip)) {
-          if (isUserScrollingRef.current) {
-            if (scrollResumeTimerRef.current !== null) {
-              window.clearTimeout(scrollResumeTimerRef.current);
-              scrollResumeTimerRef.current = null;
-            }
-            isUserScrollingRef.current = false;
-            setIsUserScrolling(false);
-          }
-
-          // Eye-lead offset: keeps reading focus 3 words ahead to guide eye flow
-          const lead = Math.max(0, settings.leadWords ?? 3);
-          const offsetTarget = Math.min(totalWords - 1, matchResult.newWordIndex + lead);
-          hasMatchedSpeechRef.current = true;
-          targetWordIndexRef.current = offsetTarget;
-          setTargetWordIndex(offsetTarget);
-          setMatchedText(matchResult.matchedText);
-        }
-
-        setVoiceStatus('listening');
-      } else {
-        setVoiceStatus('listening');
-      }
-    } catch (err: any) {
-      console.warn('[Voice Follow] Transcription error:', err);
-      setVoiceStatus('error');
-    } finally {
-      isTranscribingRef.current = false;
-
-      // Process any audio chunk that arrived while inference was in flight
-      if (pendingChunkRef.current && isMountedRef.current && isPlayingRef.current) {
-        const next = pendingChunkRef.current;
-        pendingChunkRef.current = null;
-        const freshPrompt = scriptMatcherRef.current.getPromptContext(currentWordIndexRef.current, 12);
-        processAudioChunk(next.wav, freshPrompt);
-      } else {
-        pendingChunkRef.current = null;
-      }
-    }
-  }, [settings.autoSkipAhead, settings.leadWords, totalWords]);
-
-  // Handle transcribed audio chunk from Whisper
-  const handleAudioChunk = useCallback((wavBuffer: Uint8Array) => {
-    const promptContext = scriptMatcherRef.current.getPromptContext(currentWordIndexRef.current, 12);
-    processAudioChunk(wavBuffer, promptContext);
-  }, [processAudioChunk]);
-
   // Direct DOM bar height updater (zero React re-renders on audio metering ticks)
   const updateWaveformBars = useCallback((lvl: number, speakingOverride?: boolean) => {
     const speakingNow = speakingOverride !== undefined ? speakingOverride : isSpeakingRef.current;
@@ -524,17 +484,42 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     }
   }, []);
 
-  // Check whether Whisper server is loaded whenever voice mode is active
+  // Ensure local streaming voice engine is loaded (auto-starts cleanly if needed)
   useEffect(() => {
-    if (isPreview || settings.playbackMode !== 'voice' || !window.electronAPI?.getWhisperStatus) {
+    if (isPreview || settings.playbackMode !== 'voice' || !window.electronAPI?.getVoiceStatus) {
       setIsModelLoaded(true);
       return;
     }
     let cancelled = false;
     window.electronAPI
-      .getWhisperStatus()
-      .then((st) => {
-        if (!cancelled) setIsModelLoaded(Boolean(st?.running));
+      .getVoiceStatus()
+      .then(async (st) => {
+        if (cancelled) return;
+        if (st?.running) {
+          setIsModelLoaded(true);
+          return;
+        }
+        if (st?.available && window.electronAPI?.startVoiceEngine && !isLoadingModelRef.current) {
+          isLoadingModelRef.current = true;
+          setIsLoadingModel(true);
+          try {
+            const res = await window.electronAPI.startVoiceEngine();
+            if (!cancelled) {
+              setIsModelLoaded(Boolean(res?.success));
+              if (!res?.success) setVoiceStatus('error');
+            }
+          } catch {
+            if (!cancelled) {
+              setIsModelLoaded(false);
+              setVoiceStatus('error');
+            }
+          } finally {
+            isLoadingModelRef.current = false;
+            if (!cancelled) setIsLoadingModel(false);
+          }
+        } else {
+          setIsModelLoaded(false);
+        }
       })
       .catch(() => {
         if (!cancelled) setIsModelLoaded(false);
@@ -544,7 +529,85 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     };
   }, [isPreview, settings.playbackMode]);
 
-  // Voice Follow Audio Capture Lifecycle (skip in Settings preview so it doesn't hijack editor VU meter)
+  // Subscribe to streaming Zipformer2 + Silero VAD events from main process
+  useEffect(() => {
+    if (
+      isPreview ||
+      totalWords === 0 ||
+      settings.playbackMode !== 'voice' ||
+      settings.micEnabled === false ||
+      !isModelLoaded ||
+      !isPlaying ||
+      !window.electronAPI?.onVoiceEvent
+    ) {
+      return;
+    }
+
+    const unsub = window.electronAPI.onVoiceEvent((ev) => {
+      if (!isMountedRef.current || !isPlayingRef.current) return;
+
+      if (ev.type === 'speech-state') {
+        isSpeakingRef.current = ev.isSpeaking;
+        setIsSpeaking(ev.isSpeaking);
+        setVoiceStatus(ev.isSpeaking ? 'listening' : 'idle');
+        if (!ev.isSpeaking) updateWaveformBars(0, false);
+        return;
+      }
+
+      if (ev.type === 'transcript' && ev.text) {
+        const text = ev.text.trim();
+        if (!text) return;
+
+        isSpeakingRef.current = ev.isSpeaking;
+        setIsSpeaking(ev.isSpeaking);
+        setLastTranscript(text);
+        if (typeof ev.latencyMs === 'number') {
+          setVoiceLatencyMs(ev.latencyMs);
+        }
+
+        const allowSkip = settingsRef.current.autoSkipAhead !== false;
+        const matchResult = scriptMatcherRef.current.matchStreaming(
+          ev.utteranceId ?? 0,
+          text,
+          spokenWordIndexRef.current,
+          {
+            autoSkipAhead: allowSkip,
+            isEndpoint: ev.isEndpoint,
+          }
+        );
+        setMatchingStatus(matchResult.status);
+
+        if (matchResult.status === 'matched' || (matchResult.status === 'skipped' && allowSkip)) {
+          if (isUserScrollingRef.current) {
+            if (scrollResumeTimerRef.current !== null) {
+              window.clearTimeout(scrollResumeTimerRef.current);
+              scrollResumeTimerRef.current = null;
+            }
+            isUserScrollingRef.current = false;
+            setIsUserScrolling(false);
+          }
+
+          // Update true spoken cursor independently of visual reading lead
+          spokenWordIndexRef.current = matchResult.newWordIndex;
+
+          const lead = Math.max(0, settingsRef.current.leadWords ?? 3);
+          const offsetTarget = Math.min(totalWords - 1, matchResult.newWordIndex + lead);
+          hasMatchedSpeechRef.current = true;
+          targetWordIndexRef.current = offsetTarget;
+          setTargetWordIndex(offsetTarget);
+          setMatchedText(matchResult.matchedText);
+        }
+
+        setVoiceStatus(ev.isSpeaking ? 'listening' : 'idle');
+      }
+    });
+
+    return () => {
+      unsub?.();
+    };
+  }, [isPreview, totalWords, settings.playbackMode, settings.micEnabled, isModelLoaded, isPlaying, updateWaveformBars]);
+
+  // Voice Follow Audio Capture Lifecycle (streams 64ms 16kHz PCM frames via AudioWorklet)
   useEffect(() => {
     if (
       isPreview ||
@@ -567,23 +630,14 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
 
     const capture = new AudioCapture({
       onAudioLevel: (lvl) => updateWaveformBars(lvl),
-      onSpeechStateChange: (speaking) => {
-        isSpeakingRef.current = speaking;
-        setIsSpeaking(speaking);
-        setVoiceStatus(speaking ? 'listening' : 'idle');
-        if (!speaking) updateWaveformBars(0, false);
-      },
-      onAudioChunk: (wav) => {
-        handleAudioChunk(wav);
+      onAudioSamples: (samples16k) => {
+        window.electronAPI?.sendAudioChunk?.(samples16k);
       },
       onError: (errMsg) => {
         console.error('[AudioCapture Error]:', errMsg);
         setVoiceStatus('error');
       },
     });
-
-    const sensFactor = Math.min(100, Math.max(1, settings.voiceSensitivity || 70));
-    capture.vadThreshold = 0.035 - (sensFactor / 100) * 0.020;
 
     audioCaptureRef.current = capture;
     setVoiceStatus('listening');
@@ -599,7 +653,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
         audioCaptureRef.current = null;
       }
     };
-  }, [isPreview, totalWords, settings.playbackMode, settings.micEnabled, isModelLoaded, isPlaying, settings.audioDeviceId, settings.voiceSensitivity, handleAudioChunk, updateWaveformBars]);
+  }, [isPreview, totalWords, settings.playbackMode, settings.micEnabled, isModelLoaded, isPlaying, settings.audioDeviceId, updateWaveformBars]);
 
   // Notify parent of meaningful state changes (excludes high-frequency audioLevel)
   useEffect(() => {
@@ -614,7 +668,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
       matchingStatus,
       lastTranscript,
       matchedText,
-      whisperLatencyMs,
+      voiceLatencyMs,
     });
   }, [
     isPlaying,
@@ -625,7 +679,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     matchingStatus,
     lastTranscript,
     matchedText,
-    whisperLatencyMs,
+    voiceLatencyMs,
   ]);
 
   const handleExit = useCallback(() => {
@@ -645,10 +699,13 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     setIsUserScrolling(false);
     hasMatchedSpeechRef.current = clamped > 0;
     floatIndexRef.current = clamped;
+    spokenWordIndexRef.current = clamped;
     currentWordIndexRef.current = clamped;
     targetWordIndexRef.current = clamped;
     setCurrentWordIndex(clamped);
     setTargetWordIndex(clamped);
+    scriptMatcherRef.current.reset();
+    window.electronAPI?.resetVoiceStream?.();
     syncWordDomClasses(clamped, 0, totalWords);
   }, [totalWords, syncWordDomClasses]);
 
@@ -658,6 +715,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     hasMatchedSpeechRef.current = false;
     floatIndexRef.current = 0;
     userWheelOffsetRef.current = 0;
+    spokenWordIndexRef.current = 0;
     currentWordIndexRef.current = 0;
     targetWordIndexRef.current = 0;
     setCurrentWordIndex(0);
@@ -665,6 +723,9 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     setIsPlaying(false);
     setMatchingStatus('waiting');
     setLastTranscript('');
+    setMatchedText('');
+    scriptMatcherRef.current.reset();
+    window.electronAPI?.resetVoiceStream?.();
     syncWordDomClasses(0, 0, totalWords);
   }, [totalWords, syncWordDomClasses]);
 
@@ -776,17 +837,19 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
       return;
     }
 
-    // If voice model is not loaded yet, load it on demand
-    if (isVoiceMode && !isModelLoaded && !isPreview && window.electronAPI?.startWhisper) {
-      if (isLoadingModel) return;
+    // If voice engine is not loaded yet, load it on demand
+    if (isVoiceMode && !isModelLoaded && !isPreview && window.electronAPI?.startVoiceEngine) {
+      if (isLoadingModelRef.current) return;
+      isLoadingModelRef.current = true;
       setIsLoadingModel(true);
       try {
-        const res = await window.electronAPI.startWhisper();
+        const res = await window.electronAPI.startVoiceEngine();
         if (res?.success && isMountedRef.current) {
           setIsModelLoaded(true);
           setIsPlaying(true);
         }
       } finally {
+        isLoadingModelRef.current = false;
         if (isMountedRef.current) setIsLoadingModel(false);
       }
       return;
@@ -1043,7 +1106,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
 
             {/* Clean Status Text */}
             <span className={`text-[11px] font-medium tracking-tight select-none ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>
-              {isLoadingModel ? 'Loading voice model...' : statusInfo.label}
+              {isLoadingModel ? 'Starting voice engine...' : statusInfo.label}
             </span>
           </div>
         </div>
@@ -1081,7 +1144,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
                 </button>
                 <button
                   onClick={() => onUpdateSettings?.({ playbackMode: 'voice', micEnabled: true })}
-                  className={`flex-1 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+                  className={`flex-1 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
                     settings.playbackMode === 'voice'
                       ? isDark
                         ? 'bg-[#323238] text-white shadow-xs'
@@ -1091,7 +1154,16 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
                         : 'text-zinc-500 hover:text-zinc-900'
                   }`}
                 >
-                  Voice
+                  <span>Voice</span>
+                  <span
+                    className={`px-1.5 py-[0.5px] rounded-full text-[8px] font-semibold uppercase tracking-wider leading-tight ${
+                      isDark
+                        ? 'bg-sky-500/20 text-sky-300'
+                        : 'bg-blue-500/12 text-blue-600'
+                    }`}
+                  >
+                    Beta
+                  </span>
                 </button>
               </div>
 

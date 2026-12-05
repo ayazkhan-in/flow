@@ -11,11 +11,19 @@
     "start": "node run-electron.cjs",
     "preview": "vite preview",
     "dist": "npm run build && electron-builder --win",
-    "dist:dir": "npm run build && electron-builder --win --dir"
+    "dist:dir": "npm run build && electron-builder --win --dir",
+    "dist:publish": "npm run build && electron-builder --win --publish always"
   },
   "build": {
     "appId": "me.ayazkhan.flow",
     "productName": "Flow",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "ayazkhan-in",
+        "repo": "flow"
+      }
+    ],
     "directories": {
       "output": "release"
     },
@@ -23,24 +31,23 @@
       "dist/**/*",
       "electron/**/*"
     ],
+    "asarUnpack": [
+      "**/node_modules/sherpa-onnx-*/**"
+    ],
     "extraResources": [
       {
-        "from": "bin/Release",
-        "to": "bin/Release",
+        "from": "models/zipformer-en",
+        "to": "models/zipformer-en",
         "filter": [
-          "whisper-server.exe",
-          "whisper.dll",
-          "ggml.dll",
-          "ggml-base.dll",
-          "ggml-cpu-*.dll"
+          "encoder.int8.onnx",
+          "decoder.int8.onnx",
+          "joiner.int8.onnx",
+          "tokens.txt"
         ]
       },
       {
-        "from": "models",
-        "to": "models",
-        "filter": [
-          "ggml-tiny.en.bin"
-        ]
+        "from": "models/silero_vad.onnx",
+        "to": "models/silero_vad.onnx"
       },
       {
         "from": "public/flow-app-logo.png",
@@ -83,11 +90,13 @@
   "license": "MIT",
   "dependencies": {
     "clsx": "^2.1.1",
+    "electron-updater": "^6.8.11",
     "koffi": "^3.3.7",
     "lucide-react": "^1.16.0",
     "posthog-js": "^1.456.7",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "sherpa-onnx-node": "^2.0.3",
     "tailwind-merge": "^3.5.0"
   },
   "devDependencies": {

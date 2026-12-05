@@ -22,11 +22,10 @@ export const DEFAULT_SETTINGS: PrompterSettings = {
   audioDeviceId: '', // system default microphone
   micEnabled: true,
   voiceSensitivity: 70,
-  updateSpeed: 300,
+  updateSpeed: 150,
   autoSkipAhead: true,
   pauseOnSilence: true,
   leadWords: 3,
-  whisperModel: 'tiny',
   analyticsEnabled: true,
 };
 

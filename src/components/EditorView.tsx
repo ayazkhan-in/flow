@@ -51,8 +51,9 @@ import {
   AlignLeft,
   AlignCenter,
   AlignRight,
+  RefreshCw,
 } from 'lucide-react';
-import { PrompterSettings, DisplayInfo, CaptureStatus, WhisperStatus, ScriptItem } from '../types';
+import { PrompterSettings, DisplayInfo, CaptureStatus, VoiceEngineStatus, ScriptItem, UpdateState } from '../types';
 import { createEmptyScript } from '../constants';
 import { AudioCapture } from '../utils/audioCapture';
 import { trackEvent } from '../utils/analytics';
@@ -101,12 +102,13 @@ export const EditorView: React.FC<EditorViewProps> = ({
   const [appVersion, setAppVersion] = useState<string>(
     () => (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0')
   );
+  const [updateState, setUpdateState] = useState<UpdateState>({ status: 'idle' });
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([]);
   const [isTestSpeaking, setIsTestSpeaking] = useState<boolean>(false);
-  const [whisperStatus, setWhisperStatus] = useState<WhisperStatus | null>(null);
-  const [isLoadingWhisper, setIsLoadingWhisper] = useState<boolean>(false);
-  const [whisperLoadError, setWhisperLoadError] = useState<string | null>(null);
+  const [voiceEngineStatus, setVoiceEngineStatus] = useState<VoiceEngineStatus | null>(null);
+  const [isLoadingVoiceEngine, setIsLoadingVoiceEngine] = useState<boolean>(false);
+  const [voiceEngineLoadError, setVoiceEngineLoadError] = useState<string | null>(null);
   const [isScreenPreviewActive, setIsScreenPreviewActive] = useState<boolean>(false);
   const [previewResetKey, setPreviewResetKey] = useState<number>(0);
   const [previewStageWidth, setPreviewStageWidth] = useState<number>(600);
@@ -325,9 +327,15 @@ export const EditorView: React.FC<EditorViewProps> = ({
       window.electronAPI.getAppVersion?.().then((v) => {
         if (v) setAppVersion(v);
       }).catch(() => {});
+      window.electronAPI.getUpdateStatus?.().then((u) => {
+        if (u) setUpdateState(u);
+      }).catch(() => {});
+      const unsubUpdateStatus = window.electronAPI.onUpdateStatus?.((u) => {
+        setUpdateState(u);
+      });
       window.electronAPI.getDisplays().then((d) => setDisplays(d)).catch(console.error);
       window.electronAPI.getCaptureStatus().then((s) => setCaptureStatus(s)).catch(console.error);
-      window.electronAPI.getWhisperStatus().then((w) => setWhisperStatus(w)).catch(console.error);
+      window.electronAPI.getVoiceStatus().then((w) => setVoiceEngineStatus(w)).catch(console.error);
 
       const unsubPrompterActive = window.electronAPI.onPrompterActiveChanged?.((active: boolean) => {
         setIsPrompterRunning(active);
@@ -341,6 +349,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
           }
         } else {
           setIsScreenPreviewActive(false);
+          window.electronAPI?.getVoiceStatus?.().then((w) => setVoiceEngineStatus(w)).catch(() => {});
           if (prompterStartTimeRef.current !== null) {
             const durationSec = Math.max(0, Math.round((Date.now() - prompterStartTimeRef.current) / 1000));
             prompterStartTimeRef.current = null;
@@ -350,9 +359,26 @@ export const EditorView: React.FC<EditorViewProps> = ({
       });
       return () => {
         unsubPrompterActive?.();
+        unsubUpdateStatus?.();
       };
     }
   }, [updateVuMeter]);
+
+  // Auto-clear transient manual update feedback ('not-available', 'error', 'unsupported')
+  useEffect(() => {
+    if (
+      updateState.status === 'not-available' ||
+      updateState.status === 'error' ||
+      updateState.status === 'unsupported'
+    ) {
+      const timeout = setTimeout(() => {
+        setUpdateState((prev) =>
+          prev.status === updateState.status ? { status: 'idle' } : prev
+        );
+      }, 5000);
+      return () => clearTimeout(timeout);
+    }
+  }, [updateState.status]);
 
   // Enumerate microphones and listen for device plug/unplug changes
   useEffect(() => {
@@ -478,35 +504,35 @@ export const EditorView: React.FC<EditorViewProps> = ({
     onStartPrompter();
   }, [isScreenPreviewActive, onStartPrompter, updateVuMeter]);
 
-  const handleLoadWhisperModel = useCallback(async () => {
-    if (!window.electronAPI?.startWhisper || isLoadingWhisper) return;
-    setIsLoadingWhisper(true);
-    setWhisperLoadError(null);
+  const handleLoadVoiceEngine = useCallback(async () => {
+    if (!window.electronAPI?.startVoiceEngine || isLoadingVoiceEngine) return;
+    setIsLoadingVoiceEngine(true);
+    setVoiceEngineLoadError(null);
     try {
-      const res = await window.electronAPI.startWhisper();
-      const status = await window.electronAPI.getWhisperStatus();
-      setWhisperStatus(status);
-      trackEvent('whisper_model_loaded', { success: Boolean(res?.success) });
+      const res = await window.electronAPI.startVoiceEngine();
+      const status = await window.electronAPI.getVoiceStatus();
+      setVoiceEngineStatus(status);
+      trackEvent('voice_engine_loaded', { success: Boolean(res?.success) });
       if (!res?.success && res?.error) {
-        setWhisperLoadError(res.error);
+        setVoiceEngineLoadError(res.error);
       }
     } catch (err: any) {
-      trackEvent('whisper_model_loaded', { success: false });
-      setWhisperLoadError(err?.message || 'Failed to load voice model');
+      trackEvent('voice_engine_loaded', { success: false });
+      setVoiceEngineLoadError(err?.message || 'Failed to load voice engine');
     } finally {
-      setIsLoadingWhisper(false);
+      setIsLoadingVoiceEngine(false);
     }
-  }, [isLoadingWhisper]);
+  }, [isLoadingVoiceEngine]);
 
-  const handleUnloadWhisperModel = useCallback(async () => {
-    if (!window.electronAPI?.stopWhisper) return;
+  const handleUnloadVoiceEngine = useCallback(async () => {
+    if (!window.electronAPI?.stopVoiceEngine) return;
     try {
-      await window.electronAPI.stopWhisper();
-      const status = await window.electronAPI.getWhisperStatus();
-      setWhisperStatus(status);
-      setWhisperLoadError(null);
+      await window.electronAPI.stopVoiceEngine();
+      const status = await window.electronAPI.getVoiceStatus();
+      setVoiceEngineStatus(status);
+      setVoiceEngineLoadError(null);
     } catch (err) {
-      console.warn('Error unloading whisper:', err);
+      console.warn('Error unloading voice engine:', err);
     }
   }, []);
 
@@ -840,6 +866,67 @@ export const EditorView: React.FC<EditorViewProps> = ({
               </button>
             </div>
 
+            {/* Update Banner (shown when checking, downloading, ready, or manual result) */}
+            {updateState.status !== 'idle' && (
+              <div className="px-2">
+                {updateState.status === 'downloaded' ? (
+                  <button
+                    type="button"
+                    onClick={() => window.electronAPI?.installUpdate?.()}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-sky-500/10 hover:bg-sky-500/15 border border-sky-500/25 text-[11px] font-medium text-sky-600 dark:text-sky-400 transition-colors cursor-pointer"
+                    title="Restart Flow to install the downloaded update"
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        Update {updateState.version ? `v${updateState.version}` : ''} ready
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-semibold underline underline-offset-2">
+                      Restart
+                    </span>
+                  </button>
+                ) : updateState.status === 'downloading' || updateState.status === 'available' ? (
+                  <div className="px-2.5 py-2 rounded-lg bg-[#eceef2] dark:bg-[#1f1f23] text-[11px] text-[#374151] dark:text-[#d4d4d8]">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="flex items-center gap-1.5 truncate">
+                        <Loader2 className="w-3 h-3 animate-spin shrink-0 text-sky-500" />
+                        <span className="truncate">
+                          Downloading {updateState.version ? `v${updateState.version}` : 'update'}...
+                        </span>
+                      </span>
+                      <span className="font-mono text-[10px] text-[#6b7280] dark:text-[#a1a1aa]">
+                        {updateState.percent ?? 0}%
+                      </span>
+                    </div>
+                    <div className="h-1 w-full rounded-full bg-zinc-200 dark:bg-zinc-700 overflow-hidden">
+                      <div
+                        className="h-full bg-sky-500 transition-all duration-200"
+                        style={{ width: `${Math.min(100, Math.max(0, updateState.percent ?? 0))}%` }}
+                      />
+                    </div>
+                  </div>
+                ) : updateState.status === 'checking' ? (
+                  <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] text-[#6b7280] dark:text-[#a1a1aa]">
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    <span>Checking for updates...</span>
+                  </div>
+                ) : updateState.status === 'not-available' ? (
+                  <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] text-emerald-600 dark:text-emerald-400">
+                    <Check className="w-3 h-3 shrink-0" />
+                    <span>Up to date (v{appVersion})</span>
+                  </div>
+                ) : (
+                  <div
+                    className="px-2 py-1 text-[11px] text-amber-600 dark:text-amber-400 truncate"
+                    title={updateState.error || 'Unable to check for updates'}
+                  >
+                    {updateState.error || 'Unable to check for updates'}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Version and Three Dots Menu */}
             <div ref={sidebarMenuRef} className="flex items-center justify-between px-2 text-[12px] text-[#9ca3af] dark:text-[#71717a] relative">
               <span className="font-mono">v{appVersion}</span>
@@ -883,6 +970,26 @@ export const EditorView: React.FC<EditorViewProps> = ({
                     {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
                     <span>Switch to {isDark ? 'Light' : 'Dark'} Mode</span>
                   </button>
+                  {window.electronAPI?.checkForUpdates && (
+                    <button
+                      onClick={() => {
+                        setShowSidebarMenu(false);
+                        if (updateState.status === 'downloaded') {
+                          window.electronAPI?.installUpdate?.();
+                        } else {
+                          window.electronAPI?.checkForUpdates?.();
+                        }
+                      }}
+                      className="w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] flex items-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${updateState.status === 'checking' ? 'animate-spin' : ''}`} />
+                      <span>
+                        {updateState.status === 'downloaded'
+                          ? `Restart to Install v${updateState.version || ''}`
+                          : 'Check for Updates'}
+                      </span>
+                    </button>
+                  )}
                   <div className="h-px bg-[#e6e8ed] dark:bg-[#27272a] my-1" />
                   <div className="px-3 py-1 text-[10px] text-[#9ca3af] dark:text-[#71717a]">
                     Flow v{appVersion} (Windows Native)
@@ -1840,25 +1947,30 @@ export const EditorView: React.FC<EditorViewProps> = ({
               </div>
             </div>
 
-            {/* Whisper Status */}
+            {/* Streaming Voice Engine Status */}
             <div className="p-5 rounded-2xl bg-[#f5f6f8] dark:bg-[#151517] flex items-center justify-between gap-4 transition-colors">
               <div>
-                <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Voice Model</h3>
+                <div className="flex items-center gap-2">
+                  <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Voice Engine</h3>
+                  <span className="px-1.5 py-[1px] rounded-full text-[9px] font-semibold uppercase tracking-wider bg-blue-500/10 text-blue-600 dark:bg-sky-500/15 dark:text-sky-300">
+                    Beta
+                  </span>
+                </div>
                 <p className="text-xs text-[#6b7280] dark:text-[#a1a1aa] mt-0.5">
-                  {whisperStatus?.running
-                    ? 'Whisper Tiny.en loaded and ready.'
-                    : whisperStatus?.available
-                      ? 'Unloaded on startup for speed.'
-                      : 'Voice model files not found.'}
+                  {voiceEngineStatus?.running
+                    ? 'Zipformer2 Streaming + Silero VAD ready.'
+                    : voiceEngineStatus?.available
+                      ? 'Auto-loads on start or preload here for zero delay.'
+                      : 'Voice engine model files not found.'}
                 </p>
-                {whisperLoadError && (
-                  <p className="text-[11px] text-red-500 mt-0.5">{whisperLoadError}</p>
+                {voiceEngineLoadError && (
+                  <p className="text-[11px] text-red-500 mt-0.5">{voiceEngineLoadError}</p>
                 )}
               </div>
-              {whisperStatus?.running ? (
+              {voiceEngineStatus?.running ? (
                 <button
                   type="button"
-                  onClick={handleUnloadWhisperModel}
+                  onClick={handleUnloadVoiceEngine}
                   className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#232327] text-xs font-medium text-[#374151] dark:text-[#d4d4d8] hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer shrink-0"
                 >
                   Unload
@@ -1866,11 +1978,11 @@ export const EditorView: React.FC<EditorViewProps> = ({
               ) : (
                 <button
                   type="button"
-                  onClick={handleLoadWhisperModel}
-                  disabled={isLoadingWhisper}
+                  onClick={handleLoadVoiceEngine}
+                  disabled={isLoadingVoiceEngine}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#2563eb] dark:bg-sky-500 text-white text-xs font-medium hover:bg-[#1d4ed8] dark:hover:bg-sky-400 disabled:opacity-60 transition-colors cursor-pointer shrink-0"
                 >
-                  {isLoadingWhisper ? (
+                  {isLoadingVoiceEngine ? (
                     <>
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       <span>Loading...</span>
@@ -1878,7 +1990,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   ) : (
                     <>
                       <Cpu className="w-3.5 h-3.5" />
-                      <span>Load Model</span>
+                      <span>Load Engine</span>
                     </>
                   )}
                 </button>
@@ -2021,14 +2133,23 @@ export const EditorView: React.FC<EditorViewProps> = ({
             {/* Voice Follow Button */}
             <button
               onClick={() => updateSetting('playbackMode', 'voice')}
-              className={`flex-1 py-2 text-xs font-medium rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer active:scale-[0.98] ${
+              className={`flex-1 py-2 px-1.5 text-xs font-medium rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer active:scale-[0.98] whitespace-nowrap ${
                 settings.playbackMode === 'voice'
                   ? 'bg-white dark:bg-[#27272a] text-[#18181b] dark:text-[#f4f4f5]'
                   : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5]'
               }`}
             >
-              <AudioWaveform className="w-3.5 h-3.5" />
+              <AudioWaveform className="w-3.5 h-3.5 shrink-0" />
               <span>Voice Follow</span>
+              <span
+                className={`px-1.5 py-[1px] rounded-full text-[8.5px] font-semibold uppercase tracking-wider leading-tight shrink-0 ${
+                  settings.playbackMode === 'voice'
+                    ? 'bg-blue-500/12 text-blue-600 dark:bg-sky-500/20 dark:text-sky-300'
+                    : 'bg-zinc-300/70 text-zinc-600 dark:bg-zinc-700/80 dark:text-zinc-300'
+                }`}
+              >
+                Beta
+              </span>
             </button>
           </div>
 
@@ -2123,35 +2244,35 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 ))}
               </div>
 
-              {/* On-Demand Whisper Voice Model Loader */}
+              {/* Streaming Voice Engine Loader */}
               <div className="p-3 rounded-xl bg-[#eaecf0] dark:bg-[#18181b] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <span
                     className={`w-2 h-2 rounded-full shrink-0 ${
-                      whisperStatus?.running
+                      voiceEngineStatus?.running
                         ? 'bg-[#22c55e]'
-                        : isLoadingWhisper
+                        : isLoadingVoiceEngine
                           ? 'bg-amber-400 animate-pulse'
                           : 'bg-zinc-400 dark:bg-zinc-600'
                     }`}
                   />
                   <div className="min-w-0">
                     <div className="text-[12px] font-medium text-[#18181b] dark:text-[#f4f4f5] truncate">
-                      {whisperStatus?.running
-                        ? 'Voice Model Ready'
-                        : isLoadingWhisper
-                          ? 'Loading Model...'
-                          : 'Voice Model Unloaded'}
+                      {voiceEngineStatus?.running
+                        ? 'Voice Engine Ready'
+                        : isLoadingVoiceEngine
+                          ? 'Loading Engine...'
+                          : 'Voice Engine Standby'}
                     </div>
-                    {whisperLoadError && (
-                      <div className="text-[10px] text-red-500 truncate">{whisperLoadError}</div>
+                    {voiceEngineLoadError && (
+                      <div className="text-[10px] text-red-500 truncate">{voiceEngineLoadError}</div>
                     )}
                   </div>
                 </div>
-                {whisperStatus?.running ? (
+                {voiceEngineStatus?.running ? (
                   <button
                     type="button"
-                    onClick={handleUnloadWhisperModel}
+                    onClick={handleUnloadVoiceEngine}
                     className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#232327] text-[11px] font-medium text-[#6b7280] dark:text-[#a1a1aa] hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer shrink-0"
                   >
                     Unload
@@ -2159,11 +2280,11 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={handleLoadWhisperModel}
-                    disabled={isLoadingWhisper}
+                    onClick={handleLoadVoiceEngine}
+                    disabled={isLoadingVoiceEngine}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#2563eb] dark:bg-sky-500 text-white text-[11px] font-medium hover:bg-[#1d4ed8] dark:hover:bg-sky-400 disabled:opacity-60 transition-colors cursor-pointer shrink-0"
                   >
-                    {isLoadingWhisper ? (
+                    {isLoadingVoiceEngine ? (
                       <>
                         <Loader2 className="w-3 h-3 animate-spin" />
                         <span>Loading</span>
@@ -2171,7 +2292,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                     ) : (
                       <>
                         <Cpu className="w-3 h-3" />
-                        <span>Load Model</span>
+                        <span>Preload</span>
                       </>
                     )}
                   </button>
@@ -2206,13 +2327,13 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <div>
                 <div className="flex items-center justify-between text-xs font-medium text-[#374151] dark:text-[#d4d4d8] mb-2">
                   <span>Update Speed</span>
-                  <span>{settings.updateSpeed || 300} ms</span>
+                  <span>{settings.updateSpeed || 150} ms</span>
                 </div>
                 <RangeSlider
-                  min={100}
-                  max={1000}
-                  step={50}
-                  value={settings.updateSpeed || 300}
+                  min={50}
+                  max={500}
+                  step={25}
+                  value={Math.min(500, Math.max(50, settings.updateSpeed || 150))}
                   onChange={(e) => updateSetting('updateSpeed', Number(e.target.value))}
                   className="w-full cursor-pointer"
                 />

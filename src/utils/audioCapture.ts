@@ -1,22 +1,25 @@
 /**
- * Audio Capture & Lightweight Voice Activity Detection (VAD)
+ * Real-Time Audio Capture & Metering
  * Runs in the browser / renderer process.
- * Captures 16kHz mono audio from selected microphone.
- * Uses AnalyserNode for ultra-responsive 60fps volume metering.
- * Performs real-time energy-based VAD with dynamic background noise tracking.
- * Generates WAV chunks for Whisper.cpp speech recognition.
+ * Streams 16kHz mono Float32 PCM frames (64ms = 1024 samples) via AudioWorklet
+ * (with automatic ScriptProcessor fallback) for ultra-low-latency streaming ASR.
+ * Uses AnalyserNode for smooth visual VU metering without main-thread audio dropouts.
  */
 
 export interface AudioCaptureCallbacks {
   onAudioLevel?: (level: number) => void;
   onSpeechStateChange?: (isSpeaking: boolean) => void;
-  onAudioChunk?: (wavBuffer: Uint8Array) => void;
+  onAudioSamples?: (samples16k: Float32Array) => void;
   onError?: (error: string) => void;
 }
+
+const TARGET_SAMPLE_RATE = 16000;
+const STREAM_CHUNK_SAMPLES = 1024; // 64ms at 16kHz (2 x 512 Silero VAD windows)
 
 export class AudioCapture {
   private audioContext: AudioContext | null = null;
   private mediaStream: MediaStream | null = null;
+  private workletNode: AudioWorkletNode | null = null;
   private processorNode: ScriptProcessorNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private analyserNode: AnalyserNode | null = null;
@@ -30,17 +33,18 @@ export class AudioCapture {
   private silenceTimer: number | null = null;
   private meterRafId: number | null = null;
 
-  // Audio buffering for speech chunks (16kHz mono)
-  private speechBuffer: Float32Array[] = [];
-  private totalBufferedSamples: number = 0;
+  // Fallback resampler state (when AudioWorklet is unavailable)
+  private fallbackOutBuffer: Float32Array = new Float32Array(STREAM_CHUNK_SAMPLES);
+  private fallbackOutCount: number = 0;
+  private fallbackPhase: number = 0;
+  private fallbackPrevSample: number = 0;
+  private hpPrevIn: number = 0;
+  private hpPrevOut: number = 0;
 
-  // VAD parameters
-  public vadThreshold: number = 0.022; // Baseline RMS threshold for speech
-  public silenceHangoverMs: number = 320; // Pause duration before silence is declared
-  public maxChunkDurationMs: number = 950; // Continuous speech chunk duration (~1s for fast real-time updates)
-  public minChunkDurationMs: number = 280; // Min speech duration before sending
+  // Local VAD threshold (used for EditorView mic test preview; prompter uses Silero VAD)
+  public vadThreshold: number = 0.022;
   private smoothedRms: number = 0;
-  private noiseFloor: number = 0.012; // Dynamic ambient noise floor tracking
+  private noiseFloor: number = 0.01;
 
   private callbacks: AudioCaptureCallbacks = {};
 
@@ -61,11 +65,9 @@ export class AudioCapture {
         return [];
       }
 
-      // Check if device labels are already accessible without opening a mic stream
       let devices = await navigator.mediaDevices.enumerateDevices();
       const hasLabels = devices.some((d) => d.kind === 'audioinput' && d.label.length > 0);
 
-      // Only request temporary permission if labels are not accessible yet
       if (!hasLabels && navigator.mediaDevices.getUserMedia) {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({
@@ -92,8 +94,8 @@ export class AudioCapture {
   }
 
   /**
-   * Start microphone audio capture with real-time VAD & 60fps metering
-   * Completely immune to rapid on/off toggling and race conditions.
+   * Start microphone audio capture with AudioWorklet streaming & VU metering.
+   * Immune to rapid on/off toggling and race conditions.
    */
   public async start(deviceId?: string): Promise<boolean> {
     const sessionId = ++this.currentSessionId;
@@ -120,8 +122,7 @@ export class AudioCapture {
           audio: audioConstraints,
           video: false,
         });
-      } catch (deviceErr) {
-        // Fall back to default microphone with non-VoIP constraints
+      } catch {
         try {
           stream = await navigator.mediaDevices.getUserMedia({
             audio: {
@@ -131,8 +132,7 @@ export class AudioCapture {
             },
             video: false,
           });
-        } catch (strictErr) {
-          // If platform refuses non-VoIP constraints, fall back to standard audio
+        } catch {
           stream = await navigator.mediaDevices.getUserMedia({
             audio: true,
             video: false,
@@ -140,7 +140,6 @@ export class AudioCapture {
         }
       }
 
-      // If stop() was called or a new start() was triggered while getUserMedia was awaiting
       if (sessionId !== this.currentSessionId || !this.isStarting) {
         if (stream) {
           stream.getTracks().forEach((track) => {
@@ -156,9 +155,7 @@ export class AudioCapture {
       this.mediaStream = stream;
 
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      // Use standard system sample rate for 100% stability on Windows WASAPI,
-      // resampleTo16k will convert to 16kHz for Whisper
-      this.audioContext = new AudioCtx();
+      this.audioContext = new AudioCtx({ latencyHint: 'interactive' });
 
       if (this.audioContext.state === 'suspended') {
         try {
@@ -166,59 +163,82 @@ export class AudioCapture {
         } catch {}
       }
 
-      // Check again if cancelled during resume
       if (sessionId !== this.currentSessionId || !this.isStarting) {
         this.cleanupNodesAndStreams();
         return false;
       }
 
-      const inputSampleRate = this.audioContext.sampleRate;
       this.sourceNode = this.audioContext.createMediaStreamSource(this.mediaStream);
 
-      // Dedicated AnalyserNode for instant 60fps visual intensity metering
+      // Dedicated AnalyserNode for smooth VU metering
       this.analyserNode = this.audioContext.createAnalyser();
       this.analyserNode.fftSize = 256;
-      this.analyserNode.smoothingTimeConstant = 0.3;
+      this.analyserNode.smoothingTimeConstant = 0.25;
       this.sourceNode.connect(this.analyserNode);
 
-      // Buffer size: 2048 gives ~46-128ms per block
-      this.processorNode = this.audioContext.createScriptProcessor(2048, 1, 1);
-
-      this.speechBuffer = [];
-      this.totalBufferedSamples = 0;
       this.isSpeaking = false;
       this.isRunning = true;
       this.isStarting = false;
       this.smoothedRms = 0;
-      this.noiseFloor = 0.015;
+      this.noiseFloor = 0.01;
+      this.fallbackOutBuffer = new Float32Array(STREAM_CHUNK_SAMPLES);
+      this.fallbackOutCount = 0;
+      this.fallbackPhase = 0;
+      this.fallbackPrevSample = 0;
+      this.hpPrevIn = 0;
+      this.hpPrevOut = 0;
 
-      this.processorNode.onaudioprocess = (e) => {
-        if (!this.isRunning || sessionId !== this.currentSessionId) return;
+      // Only attach PCM streaming graph if caller consumes audio samples
+      if (this.callbacks.onAudioSamples) {
+        this.muteNode = this.audioContext.createGain();
+        this.muteNode.gain.value = 0;
+        this.muteNode.connect(this.audioContext.destination);
 
-        const inputData = e.inputBuffer.getChannelData(0);
-        // Resample to 16kHz for Whisper
-        const samples16k = inputSampleRate === 16000
-          ? new Float32Array(inputData)
-          : this.resampleTo16k(inputData, inputSampleRate);
+        let workletAttached = false;
+        if (this.audioContext.audioWorklet) {
+          try {
+            await this.audioContext.audioWorklet.addModule('./audio-capture-worklet.js');
+            if (!this.isRunning || sessionId !== this.currentSessionId) {
+              this.cleanupNodesAndStreams();
+              return false;
+            }
+            const node = new AudioWorkletNode(this.audioContext, 'flow-capture-processor', {
+              numberOfInputs: 1,
+              numberOfOutputs: 1,
+              channelCount: 1,
+              processorOptions: { chunkSize: STREAM_CHUNK_SAMPLES },
+            });
+            node.port.onmessage = (event) => {
+              if (!this.isRunning || sessionId !== this.currentSessionId) return;
+              const chunk = event.data;
+              if (chunk instanceof Float32Array && chunk.length > 0) {
+                this.callbacks.onAudioSamples?.(chunk);
+              }
+            };
+            this.sourceNode.connect(node);
+            node.connect(this.muteNode);
+            this.workletNode = node;
+            workletAttached = true;
+          } catch (workletErr) {
+            console.warn('[AudioCapture] AudioWorklet unavailable, using ScriptProcessor fallback:', workletErr);
+          }
+        }
 
-        this.processAudioBlock(samples16k);
+        if (!workletAttached) {
+          const inputSampleRate = this.audioContext.sampleRate;
+          this.processorNode = this.audioContext.createScriptProcessor(1024, 1, 1);
+          this.processorNode.onaudioprocess = (e) => {
+            if (!this.isRunning || sessionId !== this.currentSessionId) return;
+            const inputData = e.inputBuffer.getChannelData(0);
+            this.processFallbackAudio(inputData, inputSampleRate);
+            e.outputBuffer.getChannelData(0).fill(0);
+          };
+          this.sourceNode.connect(this.processorNode);
+          this.processorNode.connect(this.muteNode);
+        }
+      }
 
-        // Mute output buffer to guarantee no loopback or feedback
-        const outputData = e.outputBuffer.getChannelData(0);
-        outputData.fill(0);
-      };
-
-      this.sourceNode.connect(this.processorNode);
-
-      // Connect through a zero-gain node to keep processor active without speaker output
-      this.muteNode = this.audioContext.createGain();
-      this.muteNode.gain.value = 0;
-      this.processorNode.connect(this.muteNode);
-      this.muteNode.connect(this.audioContext.destination);
-
-      // Start real-time 60fps meter loop
       this.startMeterLoop(sessionId);
-
       return true;
     } catch (err: any) {
       if (sessionId === this.currentSessionId) {
@@ -230,6 +250,38 @@ export class AudioCapture {
     }
   }
 
+  private processFallbackAudio(channel: Float32Array, inputRate: number) {
+    const len = channel.length;
+    if (len === 0 || inputRate <= 0) return;
+
+    const ratio = inputRate / TARGET_SAMPLE_RATE;
+    let pos = this.fallbackPhase;
+
+    while (pos < len) {
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = idx === 0 && pos < 1 ? this.fallbackPrevSample : channel[Math.max(0, idx)];
+      const s1 = channel[Math.min(len - 1, idx + 1)];
+      const raw = s0 * (1 - frac) + s1 * frac;
+
+      const y = raw - this.hpPrevIn + 0.995 * this.hpPrevOut;
+      this.hpPrevIn = raw;
+      this.hpPrevOut = y;
+
+      this.fallbackOutBuffer[this.fallbackOutCount++] = y;
+      if (this.fallbackOutCount >= STREAM_CHUNK_SAMPLES) {
+        this.callbacks.onAudioSamples?.(this.fallbackOutBuffer);
+        this.fallbackOutBuffer = new Float32Array(STREAM_CHUNK_SAMPLES);
+        this.fallbackOutCount = 0;
+      }
+
+      pos += ratio;
+    }
+
+    this.fallbackPrevSample = channel[len - 1];
+    this.fallbackPhase = pos - len;
+  }
+
   private startMeterLoop(sessionId: number) {
     if (!this.analyserNode) return;
     const dataArray = new Uint8Array(this.analyserNode.frequencyBinCount);
@@ -239,8 +291,7 @@ export class AudioCapture {
     const checkLevel = (now: number) => {
       if (!this.isRunning || sessionId !== this.currentSessionId || !this.analyserNode) return;
 
-      // Throttle visual metering to ~24fps to keep UI & Electron IPC snappy
-      if (now - lastEmitTime >= 42) {
+      if (now - lastEmitTime >= 40) {
         this.analyserNode.getByteTimeDomainData(dataArray);
 
         let sumSquares = 0;
@@ -250,18 +301,41 @@ export class AudioCapture {
         }
         const rawRms = Math.sqrt(sumSquares / dataArray.length);
 
-        // Smooth RMS for visual display
+        // Smooth RMS for crisp visual display
         this.smoothedRms = rawRms > this.smoothedRms
-          ? this.smoothedRms * 0.45 + rawRms * 0.55
-          : this.smoothedRms * 0.8 + rawRms * 0.2;
+          ? this.smoothedRms * 0.4 + rawRms * 0.6
+          : this.smoothedRms * 0.78 + rawRms * 0.22;
 
-        // Track ambient room noise
-        this.noiseFloor = this.noiseFloor * 0.985 + rawRms * 0.015;
-        if (rawRms < this.noiseFloor) this.noiseFloor = rawRms;
+        // Track ambient noise floor ONLY when quiet so continuous speech never raises the floor
+        if (rawRms < this.noiseFloor) {
+          this.noiseFloor = this.noiseFloor * 0.85 + rawRms * 0.15;
+        } else if (rawRms < this.noiseFloor * 1.6) {
+          this.noiseFloor = this.noiseFloor * 0.992 + rawRms * 0.008;
+        }
 
-        // Calculate effective speech signal above ambient noise
-        const effectiveLevel = Math.max(0, this.smoothedRms - this.noiseFloor * 1.2);
-        const visualLevel = Math.min(1.0, Math.pow(effectiveLevel * 14, 0.85));
+        const effectiveLevel = Math.max(0, this.smoothedRms - this.noiseFloor * 1.25);
+        const visualLevel = Math.min(1.0, Math.pow(effectiveLevel * 15, 0.82));
+
+        // Optional local speech state notification (e.g. EditorView mic test preview)
+        if (this.callbacks.onSpeechStateChange) {
+          const speechThresh = Math.max(this.vadThreshold, this.noiseFloor * 2.2 + 0.012);
+          if (rawRms > speechThresh) {
+            if (this.silenceTimer !== null) {
+              window.clearTimeout(this.silenceTimer);
+              this.silenceTimer = null;
+            }
+            if (!this.isSpeaking) {
+              this.isSpeaking = true;
+              this.callbacks.onSpeechStateChange(true);
+            }
+          } else if (this.isSpeaking && this.silenceTimer === null) {
+            this.silenceTimer = window.setTimeout(() => {
+              this.isSpeaking = false;
+              this.silenceTimer = null;
+              this.callbacks.onSpeechStateChange?.(false);
+            }, 280);
+          }
+        }
 
         if (
           Math.abs(visualLevel - lastEmittedLevel) >= 0.02 ||
@@ -277,159 +351,6 @@ export class AudioCapture {
     };
 
     this.meterRafId = requestAnimationFrame(checkLevel);
-  }
-
-  private processAudioBlock(samples: Float32Array) {
-    let sumSquares = 0;
-    for (let i = 0; i < samples.length; i++) {
-      sumSquares += samples[i] * samples[i];
-    }
-    const rawRms = Math.sqrt(sumSquares / samples.length);
-
-    // Dynamic threshold: requires voice signal to clearly exceed room noise floor
-    const dynamicThreshold = Math.max(this.vadThreshold, this.noiseFloor * 2.5 + 0.014);
-    const isAboveThreshold = rawRms > dynamicThreshold;
-
-    if (isAboveThreshold) {
-      if (this.silenceTimer !== null) {
-        window.clearTimeout(this.silenceTimer);
-        this.silenceTimer = null;
-      }
-
-      if (!this.isSpeaking) {
-        this.isSpeaking = true;
-        this.callbacks.onSpeechStateChange?.(true);
-      }
-
-      // Accumulate speech samples (cap buffer at 15 seconds to bound memory)
-      if (this.totalBufferedSamples < 16000 * 15) {
-        this.speechBuffer.push(new Float32Array(samples));
-        this.totalBufferedSamples += samples.length;
-      }
-
-      // In continuous speech, emit chunk when max duration reached
-      const bufferedDurationMs = (this.totalBufferedSamples / 16000) * 1000;
-      if (bufferedDurationMs >= this.maxChunkDurationMs) {
-        this.emitChunk(true); // Keep trailing overlap
-      }
-    } else {
-      if (this.isSpeaking && this.silenceTimer === null) {
-        // Start silence hangover timer
-        this.silenceTimer = window.setTimeout(() => {
-          this.isSpeaking = false;
-          this.callbacks.onSpeechStateChange?.(false);
-          this.silenceTimer = null;
-
-          // Emit speech chunk on pause
-          const bufferedDurationMs = (this.totalBufferedSamples / 16000) * 1000;
-          if (bufferedDurationMs >= this.minChunkDurationMs) {
-            this.emitChunk(false);
-          } else {
-            this.speechBuffer = [];
-            this.totalBufferedSamples = 0;
-          }
-        }, this.silenceHangoverMs);
-      }
-
-      // Keep slight audio buffer while in silence hangover
-      if (this.isSpeaking) {
-        this.speechBuffer.push(new Float32Array(samples));
-        this.totalBufferedSamples += samples.length;
-      }
-    }
-  }
-
-  private emitChunk(keepOverlap: boolean) {
-    if (this.totalBufferedSamples === 0) return;
-
-    // Concatenate all float samples in buffer
-    const merged = new Float32Array(this.totalBufferedSamples);
-    let offset = 0;
-    for (const chunk of this.speechBuffer) {
-      merged.set(chunk, offset);
-      offset += chunk.length;
-    }
-
-    // Convert to 16-bit PCM WAV
-    const wavBuffer = this.createWavBuffer(merged, 16000);
-    this.callbacks.onAudioChunk?.(wavBuffer);
-
-    if (keepOverlap) {
-      // Keep last 250ms (4000 samples) for overlap context
-      const overlapSamples = Math.min(4000, merged.length);
-      const overlap = merged.subarray(merged.length - overlapSamples);
-      this.speechBuffer = [new Float32Array(overlap)];
-      this.totalBufferedSamples = overlapSamples;
-    } else {
-      this.speechBuffer = [];
-      this.totalBufferedSamples = 0;
-    }
-  }
-
-  /**
-   * Resample arbitrary input sample rate to 16,000Hz
-   */
-  private resampleTo16k(input: Float32Array, inputRate: number): Float32Array {
-    if (input.length === 0 || inputRate <= 0) {
-      return new Float32Array(0);
-    }
-    const ratio = inputRate / 16000;
-    const newLength = Math.max(1, Math.round(input.length / ratio));
-    const result = new Float32Array(newLength);
-
-    for (let i = 0; i < newLength; i++) {
-      const srcIndex = i * ratio;
-      const lower = Math.floor(srcIndex);
-      const upper = Math.min(lower + 1, input.length - 1);
-      const fraction = srcIndex - lower;
-      result[i] = input[lower] * (1 - fraction) + input[upper] * fraction;
-    }
-
-    return result;
-  }
-
-  /**
-   * Convert Float32Array PCM samples (-1.0 to 1.0) into a 16-bit Mono WAV Uint8Array
-   */
-  private createWavBuffer(samples: Float32Array, sampleRate: number = 16000): Uint8Array {
-    const numSamples = samples.length;
-    const buffer = new ArrayBuffer(44 + numSamples * 2);
-    const view = new DataView(buffer);
-
-    // RIFF chunk descriptor
-    this.writeString(view, 0, 'RIFF');
-    view.setUint32(4, 36 + numSamples * 2, true);
-    this.writeString(view, 8, 'WAVE');
-
-    // fmt sub-chunk
-    this.writeString(view, 12, 'fmt ');
-    view.setUint32(16, 16, true); // Subchunk1Size (16 for PCM)
-    view.setUint16(20, 1, true); // AudioFormat (1 for PCM)
-    view.setUint16(22, 1, true); // NumChannels (1 mono)
-    view.setUint32(24, sampleRate, true); // SampleRate
-    view.setUint32(28, sampleRate * 2, true); // ByteRate
-    view.setUint16(32, 2, true); // BlockAlign
-    view.setUint16(34, 16, true); // BitsPerSample
-
-    // data sub-chunk
-    this.writeString(view, 36, 'data');
-    view.setUint32(40, numSamples * 2, true);
-
-    // Write 16-bit PCM samples
-    let offset = 44;
-    for (let i = 0; i < numSamples; i++) {
-      const s = Math.max(-1, Math.min(1, samples[i]));
-      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-      offset += 2;
-    }
-
-    return new Uint8Array(buffer);
-  }
-
-  private writeString(view: DataView, offset: number, string: string) {
-    for (let i = 0; i < string.length; i++) {
-      view.setUint8(offset + i, string.charCodeAt(i));
-    }
   }
 
   public stop() {
@@ -451,6 +372,14 @@ export class AudioCapture {
     if (this.silenceTimer !== null) {
       window.clearTimeout(this.silenceTimer);
       this.silenceTimer = null;
+    }
+
+    if (this.workletNode) {
+      try {
+        this.workletNode.port.onmessage = null;
+        this.workletNode.disconnect();
+      } catch {}
+      this.workletNode = null;
     }
 
     if (this.processorNode) {
@@ -500,8 +429,5 @@ export class AudioCapture {
       } catch {}
       this.audioContext = null;
     }
-
-    this.speechBuffer = [];
-    this.totalBufferedSamples = 0;
   }
 }

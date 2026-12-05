@@ -30,11 +30,10 @@ export interface PrompterSettings {
   audioDeviceId: string;
   micEnabled?: boolean; // Controls whether mic hardware is actively capturing
   voiceSensitivity: number; // 1 - 100
-  updateSpeed?: number; // in ms (e.g. 300)
+  updateSpeed?: number; // Sweep responsiveness in ms (e.g. 150)
   autoSkipAhead?: boolean;
   pauseOnSilence?: boolean;
   leadWords?: number; // Reading eye-lead: words ahead of speech to offset detection latency (default: 3)
-  whisperModel?: 'tiny' | 'base'; // Local offline model (tiny.en recommended for real-time speed)
   analyticsEnabled?: boolean; // Opt-in/out for anonymous PostHog telemetry
 }
 
@@ -66,7 +65,7 @@ export interface PrompterState {
   matchingStatus: 'waiting' | 'matched' | 'holding' | 'skipped';
   lastTranscript: string;
   matchedText: string;
-  whisperLatencyMs: number;
+  voiceLatencyMs: number;
 }
 
 export interface CaptureStatus {
@@ -76,21 +75,40 @@ export interface CaptureStatus {
   win32Code?: number;
 }
 
-export interface WhisperStatus {
+export interface VoiceEngineStatus {
   available: boolean;
   running: boolean;
   loading?: boolean;
   modelLoaded: boolean;
-  port: number;
+  engineName?: string;
+  vadReady?: boolean;
   error?: string | null;
 }
 
-export interface TranscribeResponse {
-  success: boolean;
-  text: string;
-  latencyMs: number;
-  notLoaded?: boolean;
-  error?: string;
+export interface VoiceStreamEvent {
+  type: 'speech-state' | 'transcript';
+  utteranceId?: number;
+  text?: string;
+  isSpeaking: boolean;
+  isEndpoint?: boolean;
+  latencyMs?: number;
+}
+
+export type UpdateStatusKind =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'not-available'
+  | 'error'
+  | 'unsupported';
+
+export interface UpdateState {
+  status: UpdateStatusKind;
+  version?: string | null;
+  percent?: number;
+  error?: string | null;
 }
 
 export interface ElectronAPI {
@@ -112,6 +130,10 @@ export interface ElectronAPI {
   onPrompterActiveChanged?: (callback: (active: boolean) => void) => () => void;
   sendAction: (action: string, payload?: any) => Promise<void>;
   getAppVersion?: () => Promise<string>;
+  getUpdateStatus?: () => Promise<UpdateState>;
+  checkForUpdates?: () => Promise<UpdateState>;
+  installUpdate?: () => Promise<{ success: boolean }>;
+  onUpdateStatus?: (callback: (state: UpdateState) => void) => () => void;
   openExternal?: (url: string) => Promise<boolean>;
   minimizeWindow: () => Promise<void>;
   maximizeWindow?: () => Promise<void>;
@@ -119,11 +141,13 @@ export interface ElectronAPI {
   isWindowMaximized?: () => Promise<boolean>;
   onMaximizeChange?: (callback: (isMaximized: boolean) => void) => () => void;
 
-  // Voice Recognition (Whisper.cpp)
-  getWhisperStatus: () => Promise<WhisperStatus>;
-  startWhisper: () => Promise<{ success: boolean; error?: string }>;
-  stopWhisper: () => Promise<void>;
-  transcribeAudio: (wavBuffer: Uint8Array, prompt?: string) => Promise<TranscribeResponse>;
+  // Streaming Voice Recognition (Zipformer2 + Silero VAD)
+  getVoiceStatus: () => Promise<VoiceEngineStatus>;
+  startVoiceEngine: () => Promise<{ success: boolean; error?: string }>;
+  stopVoiceEngine: () => Promise<void>;
+  resetVoiceStream: () => Promise<void>;
+  sendAudioChunk: (samples16k: Float32Array) => void;
+  onVoiceEvent: (callback: (event: VoiceStreamEvent) => void) => () => void;
 }
 
 declare global {

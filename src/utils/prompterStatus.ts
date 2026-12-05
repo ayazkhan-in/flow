@@ -11,7 +11,7 @@ export type PrompterStatusCode =
   | 'voice_listening'   // Voice mode: mic active, listening for speech
   | 'voice_speaking'    // Voice mode: speech detected, actively tracking
   | 'voice_paused'      // Voice mode: user paused session
-  | 'model_unloaded'    // Voice mode: whisper model not loaded yet
+  | 'model_unloaded'    // Voice mode: voice engine not loaded yet
   | 'mic_disabled'      // Voice mode: microphone is muted/disabled
   | 'mic_error'         // Audio/mic device error
   | 'completed'         // Script reached the end
@@ -87,8 +87,8 @@ export const PROMPTER_STATUS_REGISTRY: Record<
 
   model_unloaded: () => ({
     code: 'model_unloaded',
-    label: 'Load voice model',
-    tooltip: 'Load the Whisper voice model in the editor to enable speech following',
+    label: 'Load voice engine',
+    tooltip: 'Click to load the local streaming voice engine',
     waveformActive: false,
   }),
 

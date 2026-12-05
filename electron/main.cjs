@@ -2,7 +2,8 @@ const { app, BrowserWindow, ipcMain, screen, globalShortcut, session, Tray, Menu
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
-const { WhisperManager } = require('./whisperManager.cjs');
+const { autoUpdater } = require('electron-updater');
+const { VoiceEngine } = require('./voiceEngine.cjs');
 
 // Ensure only a single instance of Flow runs at once (prevents port & hotkey conflicts)
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -10,11 +11,20 @@ if (!gotSingleInstanceLock) {
   app.quit();
 }
 
-const whisperManager = new WhisperManager();
+const voiceEngine = new VoiceEngine();
 
 let mainWindow = null;
 let overlayWindow = null;
 let tray = null;
+let updateCheckInterval = null;
+let isManualUpdateCheck = false;
+let updaterInitialized = false;
+let updateState = {
+  status: 'idle',
+  version: null,
+  percent: 0,
+  error: null,
+};
 let currentSettings = {
   speed: 185,
   fontSize: 19,
@@ -37,11 +47,10 @@ let currentSettings = {
   micEnabled: true,
   audioDeviceId: '',
   voiceSensitivity: 70,
-  updateSpeed: 300,
+  updateSpeed: 150,
   autoSkipAhead: true,
   pauseOnSilence: true,
   leadWords: 3,
-  whisperModel: 'tiny',
   analyticsEnabled: true,
 };
 let currentScript = '';
@@ -52,7 +61,6 @@ const OVERLAY_CARD_HEIGHT = 152;
 const OVERLAY_SHADOW_PAD_X = 16;
 const OVERLAY_SHADOW_PAD_BOTTOM = 18;
 const MAX_SCRIPT_CHARS = 500_000;
-const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const ALLOWED_ACTIONS = new Set(['stop', 'close-overlay', 'toggle-play', 'restart', 'speed-up', 'speed-down']);
 
 const distIndexPath = path.join(__dirname, '..', 'dist', 'index.html');
@@ -123,12 +131,11 @@ function sanitizeSettings(input) {
     clean.voiceSensitivity = clampNum(input.voiceSensitivity, 1, 100, currentSettings.voiceSensitivity);
   }
   if (input.updateSpeed !== undefined) {
-    clean.updateSpeed = clampNum(input.updateSpeed, 100, 1500, currentSettings.updateSpeed);
+    clean.updateSpeed = clampNum(input.updateSpeed, 50, 1000, currentSettings.updateSpeed);
   }
   if (typeof input.autoSkipAhead === 'boolean') clean.autoSkipAhead = input.autoSkipAhead;
   if (typeof input.pauseOnSilence === 'boolean') clean.pauseOnSilence = input.pauseOnSilence;
   if (input.leadWords !== undefined) clean.leadWords = clampNum(input.leadWords, 0, 10, currentSettings.leadWords);
-  if (input.whisperModel === 'tiny' || input.whisperModel === 'base') clean.whisperModel = input.whisperModel;
   if (typeof input.analyticsEnabled === 'boolean') clean.analyticsEnabled = input.analyticsEnabled;
 
   return clean;
@@ -264,7 +271,7 @@ function createPrompterTray() {
       {
         label: 'Quit Flow',
         click: () => {
-          whisperManager.stop();
+          voiceEngine.stop();
           app.quit();
         },
       },
@@ -347,7 +354,7 @@ function createMainWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null;
     destroyPrompterTray();
-    whisperManager.stop();
+    voiceEngine.stop();
     if (overlayWindow && !overlayWindow.isDestroyed()) {
       overlayWindow.close();
     }
@@ -448,6 +455,7 @@ function stopPrompterSession() {
   isOverlayDropdownExpanded = false;
   unregisterGlobalHotkeys();
   destroyPrompterTray();
+  voiceEngine.resetStream();
 
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     overlayWindow.webContents.send('prompter-action', 'stop');
@@ -461,6 +469,124 @@ function stopPrompterSession() {
     mainWindow.webContents.send('prompter-active-changed', false);
     mainWindow.webContents.send('prompter-state-update', { isPlaying: false });
   }
+}
+
+function broadcastUpdateState(patch) {
+  updateState = { ...updateState, ...patch };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update-status', updateState);
+  }
+}
+
+function setupAutoUpdater() {
+  if (updaterInitialized) return;
+  updaterInitialized = true;
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('checking-for-update', () => {
+    broadcastUpdateState({ status: 'checking', error: null });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    isManualUpdateCheck = false;
+    broadcastUpdateState({
+      status: 'available',
+      version: info?.version || null,
+      percent: 0,
+      error: null,
+    });
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    broadcastUpdateState({
+      status: 'downloading',
+      percent: Math.round(progress?.percent || 0),
+      error: null,
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    isManualUpdateCheck = false;
+    broadcastUpdateState({
+      status: 'downloaded',
+      version: info?.version || null,
+      percent: 100,
+      error: null,
+    });
+  });
+
+  autoUpdater.on('update-not-available', (info) => {
+    const manual = isManualUpdateCheck;
+    isManualUpdateCheck = false;
+    if (manual) {
+      broadcastUpdateState({
+        status: 'not-available',
+        version: info?.version || app.getVersion(),
+        percent: 0,
+        error: null,
+      });
+    } else {
+      broadcastUpdateState({ status: 'idle', error: null });
+    }
+  });
+
+  autoUpdater.on('error', (err) => {
+    const manual = isManualUpdateCheck;
+    isManualUpdateCheck = false;
+    const message = err?.message || 'Unable to check for updates.';
+    console.warn('[Updater] Update error:', message);
+    if (manual) {
+      broadcastUpdateState({ status: 'error', error: message });
+    } else {
+      broadcastUpdateState({ status: 'idle', error: null });
+    }
+  });
+}
+
+async function checkForUpdates(manual = false) {
+  if (updateState.status === 'downloading' || updateState.status === 'downloaded') {
+    return updateState;
+  }
+
+  if (!app.isPackaged) {
+    if (manual) {
+      broadcastUpdateState({
+        status: 'unsupported',
+        error: 'Auto-updates only run in packaged builds.',
+      });
+    }
+    return updateState;
+  }
+
+  if (process.env.PORTABLE_EXECUTABLE_DIR) {
+    if (manual) {
+      broadcastUpdateState({
+        status: 'unsupported',
+        error: 'Portable builds must be updated manually from GitHub Releases.',
+      });
+    }
+    return updateState;
+  }
+
+  setupAutoUpdater();
+  isManualUpdateCheck = manual;
+
+  try {
+    await autoUpdater.checkForUpdates();
+  } catch (err) {
+    const message = err?.message || 'Unable to check for updates.';
+    console.warn('[Updater] checkForUpdates failed:', message);
+    if (manual) {
+      broadcastUpdateState({ status: 'error', error: message });
+    } else {
+      broadcastUpdateState({ status: 'idle', error: null });
+    }
+    isManualUpdateCheck = false;
+  }
+
+  return updateState;
 }
 
 if (gotSingleInstanceLock) {
@@ -486,6 +612,16 @@ if (gotSingleInstanceLock) {
     }
 
     createMainWindow();
+    setupAutoUpdater();
+
+    // Check quietly shortly after launch, then every 4 hours
+    setTimeout(() => {
+      checkForUpdates(false);
+    }, 4000).unref();
+    updateCheckInterval = setInterval(() => {
+      checkForUpdates(false);
+    }, 4 * 60 * 60 * 1000);
+    updateCheckInterval.unref();
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
@@ -496,9 +632,13 @@ if (gotSingleInstanceLock) {
 }
 
 app.on('will-quit', () => {
+  if (updateCheckInterval) {
+    clearInterval(updateCheckInterval);
+    updateCheckInterval = null;
+  }
   unregisterGlobalHotkeys();
   destroyPrompterTray();
-  whisperManager.stop();
+  voiceEngine.stop();
 });
 
 app.on('window-all-closed', () => {
@@ -509,6 +649,25 @@ app.on('window-all-closed', () => {
 
 // IPC Handlers
 ipcMain.handle('get-app-version', () => app.getVersion());
+
+ipcMain.handle('get-update-status', () => updateState);
+
+ipcMain.handle('check-for-updates', async () => {
+  return await checkForUpdates(true);
+});
+
+ipcMain.handle('install-update', () => {
+  if (updateState.status !== 'downloaded') {
+    return { success: false };
+  }
+  unregisterGlobalHotkeys();
+  destroyPrompterTray();
+  voiceEngine.stop();
+  setImmediate(() => {
+    autoUpdater.quitAndInstall(false, true);
+  });
+  return { success: true };
+});
 
 ipcMain.handle('open-external', async (_event, targetUrl) => {
   if (typeof targetUrl !== 'string') return false;
@@ -575,6 +734,8 @@ ipcMain.handle('start-prompter', (_event, payload) => {
   }
   isOverlayActive = true;
   isOverlayDropdownExpanded = false;
+  voiceEngine.setSensitivity(currentSettings.voiceSensitivity);
+  voiceEngine.resetStream();
 
   if (!overlayWindow || overlayWindow.isDestroyed()) {
     createOverlayWindow();
@@ -620,6 +781,7 @@ ipcMain.handle('set-preview-overlay', (_event, payload) => {
   if (!enabled) {
     isOverlayActive = false;
     isOverlayDropdownExpanded = false;
+    voiceEngine.resetStream();
     if (overlayWindow && !overlayWindow.isDestroyed()) {
       overlayWindow.webContents.send('prompter-action', 'stop');
       overlayWindow.webContents.send('prompter-active-changed', false);
@@ -630,6 +792,8 @@ ipcMain.handle('set-preview-overlay', (_event, payload) => {
 
   isOverlayActive = true;
   isOverlayDropdownExpanded = false;
+  voiceEngine.setSensitivity(currentSettings.voiceSensitivity);
+  voiceEngine.resetStream();
   if (!overlayWindow || overlayWindow.isDestroyed()) {
     createOverlayWindow();
   }
@@ -675,6 +839,10 @@ ipcMain.handle('update-settings', (_event, newSettings) => {
   }
 
   currentSettings = { ...currentSettings, ...sanitized };
+
+  if (sanitized.voiceSensitivity !== undefined) {
+    voiceEngine.setSensitivity(sanitized.voiceSensitivity);
+  }
 
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     const { x, y, width, height } = getOverlayBounds();
@@ -745,31 +913,59 @@ ipcMain.handle('maximize-window', () => {
 });
 
 ipcMain.handle('close-app', () => {
-  whisperManager.stop();
+  voiceEngine.stop();
   app.quit();
 });
 
-// Whisper Speech Recognition Handlers
-ipcMain.handle('whisper-get-status', () => {
-  return whisperManager.getStatus();
+// Streaming Voice Follow Engine Handlers (Zipformer2 + Silero VAD)
+ipcMain.handle('voice-get-status', () => {
+  return voiceEngine.getStatus();
 });
 
-ipcMain.handle('whisper-start', async () => {
-  return await whisperManager.start();
+ipcMain.handle('voice-start', async () => {
+  voiceEngine.setSensitivity(currentSettings.voiceSensitivity);
+  return await voiceEngine.start();
 });
 
-ipcMain.handle('whisper-stop', async () => {
-  await whisperManager.stop();
+ipcMain.handle('voice-stop', async () => {
+  await voiceEngine.stop();
   return { success: true };
 });
 
-ipcMain.handle('whisper-transcribe', async (_event, wavBuffer, prompt) => {
-  if (!wavBuffer || typeof wavBuffer.byteLength !== 'number') {
-    return { success: false, error: 'Invalid audio payload', text: '', latencyMs: 0 };
+ipcMain.handle('voice-reset-stream', () => {
+  voiceEngine.resetStream();
+  return { success: true };
+});
+
+ipcMain.on('voice-audio-chunk', (event, rawSamples) => {
+  if (!rawSamples) return;
+  let float32 = null;
+  if (rawSamples instanceof Float32Array) {
+    float32 = rawSamples;
+  } else if (ArrayBuffer.isView(rawSamples)) {
+    const sampleCount = Math.floor(rawSamples.byteLength / 4);
+    if (sampleCount > 0 && sampleCount <= 64000) {
+      // Copy into aligned Float32Array if byteOffset isn't 4-byte aligned
+      if (rawSamples.byteOffset % 4 === 0) {
+        float32 = new Float32Array(rawSamples.buffer, rawSamples.byteOffset, sampleCount);
+      } else {
+        const aligned = rawSamples.slice();
+        float32 = new Float32Array(aligned.buffer, aligned.byteOffset, sampleCount);
+      }
+    }
+  } else if (rawSamples instanceof ArrayBuffer) {
+    const sampleCount = Math.floor(rawSamples.byteLength / 4);
+    if (sampleCount > 0 && sampleCount <= 64000) {
+      float32 = new Float32Array(rawSamples);
+    }
   }
-  if (wavBuffer.byteLength <= 44 || wavBuffer.byteLength > MAX_AUDIO_BYTES) {
-    return { success: false, error: 'Audio payload out of bounds', text: '', latencyMs: 0 };
+
+  if (!float32 || float32.length === 0) return;
+
+  const events = voiceEngine.pushAudio(float32);
+  if (events.length > 0 && event.sender && !event.sender.isDestroyed()) {
+    for (const ev of events) {
+      event.sender.send('voice-event', ev);
+    }
   }
-  const safePrompt = typeof prompt === 'string' ? prompt.slice(0, 512) : '';
-  return await whisperManager.transcribe(wavBuffer, safePrompt);
 });

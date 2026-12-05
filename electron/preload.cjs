@@ -50,6 +50,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Window Management & App Metadata
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  getUpdateStatus: () => ipcRenderer.invoke('get-update-status'),
+  checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
+  installUpdate: () => ipcRenderer.invoke('install-update'),
+  onUpdateStatus: (callback) => {
+    const sub = (_event, state) => callback(state);
+    ipcRenderer.on('update-status', sub);
+    return () => ipcRenderer.removeListener('update-status', sub);
+  },
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   minimizeWindow: () => ipcRenderer.invoke('minimize-window'),
   maximizeWindow: () => ipcRenderer.invoke('maximize-window'),
@@ -61,9 +69,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('window-maximize-changed', sub);
   },
 
-  // Whisper Speech Recognition
-  getWhisperStatus: () => ipcRenderer.invoke('whisper-get-status'),
-  startWhisper: () => ipcRenderer.invoke('whisper-start'),
-  stopWhisper: () => ipcRenderer.invoke('whisper-stop'),
-  transcribeAudio: (wavBuffer, prompt) => ipcRenderer.invoke('whisper-transcribe', wavBuffer, prompt),
+  // Streaming Voice Follow Engine (Zipformer2 + Silero VAD)
+  getVoiceStatus: () => ipcRenderer.invoke('voice-get-status'),
+  startVoiceEngine: () => ipcRenderer.invoke('voice-start'),
+  stopVoiceEngine: () => ipcRenderer.invoke('voice-stop'),
+  resetVoiceStream: () => ipcRenderer.invoke('voice-reset-stream'),
+  sendAudioChunk: (samples16k) => ipcRenderer.send('voice-audio-chunk', samples16k),
+  onVoiceEvent: (callback) => {
+    const sub = (_event, payload) => callback(payload);
+    ipcRenderer.on('voice-event', sub);
+    return () => ipcRenderer.removeListener('voice-event', sub);
+  },
 });
