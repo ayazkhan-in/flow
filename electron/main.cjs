@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, screen, globalShortcut, session, Tray, Menu, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, globalShortcut, session, Tray, Menu, nativeImage, shell, desktopCapturer } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -12,6 +12,11 @@ if (!gotSingleInstanceLock) {
 }
 
 const voiceEngine = new VoiceEngine();
+voiceEngine.setEventListener((ev) => {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send('voice-event', ev);
+  }
+});
 
 let mainWindow = null;
 let overlayWindow = null;
@@ -42,24 +47,69 @@ let currentSettings = {
   highlightActiveLine: true,
   showTimeRemaining: true,
   notchGlow: false,
-  theme: 'light',
+  theme: 'glass',
+  glassFrosting: 40,
   playbackMode: 'voice', // 'manual' | 'voice'
   micEnabled: true,
   audioDeviceId: '',
-  voiceSensitivity: 70,
-  updateSpeed: 150,
-  autoSkipAhead: true,
-  pauseOnSilence: true,
-  leadWords: 3,
   analyticsEnabled: true,
 };
 let currentScript = '';
 let isOverlayActive = false;
 let isOverlayDropdownExpanded = false;
+let hasPersistedSettings = false;
+let settingsSaveTimer = null;
+
+function getSettingsFilePath() {
+  return path.join(app.getPath('userData'), 'settings.json');
+}
+
+function loadPersistedSettings() {
+  try {
+    const filePath = getSettingsFilePath();
+    if (!fs.existsSync(filePath)) return;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    const sanitized = sanitizeSettings(parsed);
+    if (Object.keys(sanitized).length > 0) {
+      currentSettings = { ...currentSettings, ...sanitized };
+      hasPersistedSettings = true;
+    }
+  } catch (err) {
+    console.warn('[Settings] Failed to load persisted settings:', err);
+  }
+}
+
+function flushPersistedSettings() {
+  if (settingsSaveTimer) {
+    clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = null;
+  }
+  try {
+    const filePath = getSettingsFilePath();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(currentSettings, null, 2), 'utf8');
+    fs.renameSync(tmpPath, filePath);
+    hasPersistedSettings = true;
+  } catch (err) {
+    console.warn('[Settings] Failed to save persisted settings:', err);
+  }
+}
+
+function scheduleSaveSettings() {
+  if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = setTimeout(() => {
+    settingsSaveTimer = null;
+    flushPersistedSettings();
+  }, 150);
+}
 
 const OVERLAY_CARD_HEIGHT = 152;
 const OVERLAY_SHADOW_PAD_X = 16;
 const OVERLAY_SHADOW_PAD_BOTTOM = 18;
+const OVERLAY_MAX_WIDTH = 760;
+const OVERLAY_EXPANDED_HEIGHT = 440;
 const MAX_SCRIPT_CHARS = 500_000;
 const ALLOWED_ACTIONS = new Set(['stop', 'close-overlay', 'toggle-play', 'restart', 'speed-up', 'speed-down']);
 
@@ -123,19 +173,11 @@ function sanitizeSettings(input) {
   if (typeof input.highlightActiveLine === 'boolean') clean.highlightActiveLine = input.highlightActiveLine;
   if (typeof input.showTimeRemaining === 'boolean') clean.showTimeRemaining = input.showTimeRemaining;
   if (typeof input.notchGlow === 'boolean') clean.notchGlow = input.notchGlow;
-  if (input.theme === 'light' || input.theme === 'dark') clean.theme = input.theme;
+  if (input.theme === 'light' || input.theme === 'dark' || input.theme === 'glass') clean.theme = input.theme;
+  if (input.glassFrosting !== undefined) clean.glassFrosting = clampNum(input.glassFrosting, 0, 100, currentSettings.glassFrosting ?? 40);
   if (input.playbackMode === 'manual' || input.playbackMode === 'voice') clean.playbackMode = input.playbackMode;
   if (typeof input.micEnabled === 'boolean') clean.micEnabled = input.micEnabled;
   if (typeof input.audioDeviceId === 'string') clean.audioDeviceId = input.audioDeviceId.slice(0, 256);
-  if (input.voiceSensitivity !== undefined) {
-    clean.voiceSensitivity = clampNum(input.voiceSensitivity, 1, 100, currentSettings.voiceSensitivity);
-  }
-  if (input.updateSpeed !== undefined) {
-    clean.updateSpeed = clampNum(input.updateSpeed, 50, 1000, currentSettings.updateSpeed);
-  }
-  if (typeof input.autoSkipAhead === 'boolean') clean.autoSkipAhead = input.autoSkipAhead;
-  if (typeof input.pauseOnSilence === 'boolean') clean.pauseOnSilence = input.pauseOnSilence;
-  if (input.leadWords !== undefined) clean.leadWords = clampNum(input.leadWords, 0, 10, currentSettings.leadWords);
   if (typeof input.analyticsEnabled === 'boolean') clean.analyticsEnabled = input.analyticsEnabled;
 
   return clean;
@@ -231,12 +273,37 @@ function getOverlayBounds() {
   const display = getSelectedDisplay(currentSettings.displayId);
   const cardWidth = Math.min(Math.max(currentSettings.width || 560, 380), display.bounds.width);
   const cardHeight = Math.min(Math.max(currentSettings.height || OVERLAY_CARD_HEIGHT, 115), 280);
-  const width = Math.min(cardWidth + OVERLAY_SHADOW_PAD_X * 2, display.bounds.width);
+  const baseWidth = Math.min(cardWidth + OVERLAY_SHADOW_PAD_X * 2, display.bounds.width);
   const baseHeight = cardHeight + OVERLAY_SHADOW_PAD_BOTTOM;
-  const height = isOverlayDropdownExpanded ? Math.max(baseHeight, 360) : baseHeight;
+  // While the Quick Tuning menu is open, hold a fixed canvas so resizing width/height
+  // happens in pure CSS without moving the OS window or jittering under the cursor.
+  const width = isOverlayDropdownExpanded
+    ? Math.min(Math.max(cardWidth, OVERLAY_MAX_WIDTH) + OVERLAY_SHADOW_PAD_X * 2, display.bounds.width)
+    : baseWidth;
+  const height = isOverlayDropdownExpanded
+    ? Math.max(baseHeight, OVERLAY_EXPANDED_HEIGHT)
+    : baseHeight;
   const x = Math.round(display.bounds.x + (display.bounds.width - width) / 2);
   const y = Math.round(display.bounds.y);
   return { x, y, width, height };
+}
+
+function applyOverlayBounds() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  const next = getOverlayBounds();
+  const cur = overlayWindow.getBounds();
+  if (
+    cur.x === next.x &&
+    cur.y === next.y &&
+    cur.width === next.width &&
+    cur.height === next.height
+  ) {
+    return;
+  }
+  overlayWindow.setResizable(true);
+  overlayWindow.setBounds(next);
+  overlayWindow.setResizable(false);
+  overlayWindow.webContents.send('overlay-bounds-changed', next);
 }
 
 function createPrompterTray() {
@@ -303,7 +370,12 @@ function createMainWindow() {
     minHeight: 660,
     title: 'Flow',
     icon: appIconPath,
-    backgroundColor: '#f5f6f8',
+    backgroundColor:
+      currentSettings.theme === 'glass'
+        ? '#101012'
+        : currentSettings.theme === 'dark'
+          ? '#09090b'
+          : '#f5f6f8',
     frame: false,
     autoHideMenuBar: true,
     show: true,
@@ -599,6 +671,8 @@ if (gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    loadPersistedSettings();
+
     // Restrict permissions strictly to microphone ('media') for our app origin only
     if (session && session.defaultSession) {
       session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
@@ -636,6 +710,7 @@ app.on('will-quit', () => {
     clearInterval(updateCheckInterval);
     updateCheckInterval = null;
   }
+  flushPersistedSettings();
   unregisterGlobalHotkeys();
   destroyPrompterTray();
   voiceEngine.stop();
@@ -709,10 +784,80 @@ ipcMain.handle('get-capture-status', () => {
 ipcMain.handle('set-capture-exclusion', (_event, enabled) => {
   const flag = Boolean(enabled);
   currentSettings.captureExclusion = flag;
+  scheduleSaveSettings();
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     return applyCaptureExclusion(overlayWindow, flag);
   }
   return { success: true, message: `Capture exclusion set to ${flag}` };
+});
+
+let cachedScreenSources = { displayId: null, sourceId: null, expiresAt: 0 };
+
+ipcMain.handle('get-overlay-capture-context', async (event) => {
+  if (!isAppOriginUrl(event?.sender?.getURL())) return null;
+  if (!overlayWindow || overlayWindow.isDestroyed()) return null;
+
+  const display = getSelectedDisplay(currentSettings.displayId);
+  const overlayBounds = overlayWindow.getBounds();
+  const captureExclusion = currentSettings.captureExclusion !== false;
+
+  // Never allow self-capture when capture exclusion is disabled (prevents feedback loop)
+  if (!captureExclusion) {
+    return {
+      sourceId: null,
+      displayBounds: display.bounds,
+      overlayBounds,
+      scaleFactor: display.scaleFactor || 1,
+      captureExclusion: false,
+    };
+  }
+
+  // Reuse cached screen sourceId to avoid slow desktopCapturer enumeration on every launch
+  const now = Date.now();
+  if (
+    cachedScreenSources.sourceId &&
+    cachedScreenSources.displayId === display.id &&
+    now < cachedScreenSources.expiresAt
+  ) {
+    return {
+      sourceId: cachedScreenSources.sourceId,
+      displayBounds: display.bounds,
+      overlayBounds,
+      scaleFactor: display.scaleFactor || 1,
+      captureExclusion: true,
+    };
+  }
+
+  try {
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 0, height: 0 },
+    });
+    const matched =
+      sources.find((s) => s.display_id === String(display.id)) ||
+      sources[0] ||
+      null;
+    const sourceId = matched ? matched.id : null;
+    if (sourceId) {
+      cachedScreenSources = { displayId: display.id, sourceId, expiresAt: now + 30_000 };
+    }
+    return {
+      sourceId,
+      displayBounds: display.bounds,
+      overlayBounds,
+      scaleFactor: display.scaleFactor || 1,
+      captureExclusion: true,
+    };
+  } catch (err) {
+    console.warn('[LiquidGlass] Failed to get desktopCapturer source:', err);
+    return {
+      sourceId: null,
+      displayBounds: display.bounds,
+      overlayBounds,
+      scaleFactor: display.scaleFactor || 1,
+      captureExclusion: true,
+    };
+  }
 });
 
 ipcMain.handle('get-prompter-data', () => {
@@ -720,6 +865,7 @@ ipcMain.handle('get-prompter-data', () => {
     script: currentScript,
     settings: currentSettings,
     isActive: isOverlayActive,
+    hasPersistedSettings,
   };
 });
 
@@ -731,23 +877,26 @@ ipcMain.handle('start-prompter', (_event, payload) => {
   }
   if (payload && payload.settings) {
     currentSettings = { ...currentSettings, ...sanitizeSettings(payload.settings) };
+    scheduleSaveSettings();
   }
   isOverlayActive = true;
   isOverlayDropdownExpanded = false;
-  voiceEngine.setSensitivity(currentSettings.voiceSensitivity);
-  voiceEngine.resetStream();
+  voiceEngine.resetStream(currentScript);
 
   if (!overlayWindow || overlayWindow.isDestroyed()) {
     createOverlayWindow();
   }
 
-  const { x, y, width, height } = getOverlayBounds();
-  overlayWindow.setResizable(true);
-  overlayWindow.setBounds({ x, y, width, height });
-  overlayWindow.setResizable(false);
+  applyOverlayBounds();
   overlayWindow.setAlwaysOnTop(true, 'screen-saver', 1);
 
   applyCaptureExclusion(overlayWindow, currentSettings.captureExclusion !== false);
+
+  // Hide mainWindow FIRST so Windows DWM doesn't repaint the desktop behind the glass mid-animation
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('prompter-active-changed', true);
+    mainWindow.hide();
+  }
 
   overlayWindow.show();
   overlayWindow.focus();
@@ -761,11 +910,6 @@ ipcMain.handle('start-prompter', (_event, payload) => {
   registerGlobalHotkeys();
   createPrompterTray();
 
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('prompter-active-changed', true);
-    mainWindow.hide();
-  }
-
   return { success: true };
 });
 
@@ -776,6 +920,7 @@ ipcMain.handle('set-preview-overlay', (_event, payload) => {
   }
   if (payload?.settings) {
     currentSettings = { ...currentSettings, ...sanitizeSettings(payload.settings) };
+    scheduleSaveSettings();
   }
 
   if (!enabled) {
@@ -792,16 +937,12 @@ ipcMain.handle('set-preview-overlay', (_event, payload) => {
 
   isOverlayActive = true;
   isOverlayDropdownExpanded = false;
-  voiceEngine.setSensitivity(currentSettings.voiceSensitivity);
-  voiceEngine.resetStream();
+  voiceEngine.resetStream(currentScript);
   if (!overlayWindow || overlayWindow.isDestroyed()) {
     createOverlayWindow();
   }
 
-  const { x, y, width, height } = getOverlayBounds();
-  overlayWindow.setResizable(true);
-  overlayWindow.setBounds({ x, y, width, height });
-  overlayWindow.setResizable(false);
+  applyOverlayBounds();
   overlayWindow.setAlwaysOnTop(true, 'screen-saver', 1);
 
   applyCaptureExclusion(overlayWindow, currentSettings.captureExclusion !== false);
@@ -822,12 +963,13 @@ ipcMain.handle('stop-prompter', () => {
 });
 
 ipcMain.handle('set-overlay-expanded', (_event, expanded) => {
-  isOverlayDropdownExpanded = Boolean(expanded);
-  if (overlayWindow && !overlayWindow.isDestroyed()) {
-    const { x, y, width, height } = getOverlayBounds();
-    overlayWindow.setResizable(true);
-    overlayWindow.setBounds({ x, y, width, height });
-    overlayWindow.setResizable(false);
+  const nextExpanded = Boolean(expanded);
+  if (isOverlayDropdownExpanded === nextExpanded) {
+    return { success: true };
+  }
+  isOverlayDropdownExpanded = nextExpanded;
+  if (isOverlayActive || !nextExpanded) {
+    applyOverlayBounds();
   }
   return { success: true };
 });
@@ -839,16 +981,16 @@ ipcMain.handle('update-settings', (_event, newSettings) => {
   }
 
   currentSettings = { ...currentSettings, ...sanitized };
-
-  if (sanitized.voiceSensitivity !== undefined) {
-    voiceEngine.setSensitivity(sanitized.voiceSensitivity);
-  }
+  scheduleSaveSettings();
 
   if (overlayWindow && !overlayWindow.isDestroyed()) {
-    const { x, y, width, height } = getOverlayBounds();
-    overlayWindow.setResizable(true);
-    overlayWindow.setBounds({ x, y, width, height });
-    overlayWindow.setResizable(false);
+    const boundsAffecting =
+      sanitized.width !== undefined ||
+      sanitized.height !== undefined ||
+      sanitized.displayId !== undefined;
+    if (boundsAffecting && !isOverlayDropdownExpanded) {
+      applyOverlayBounds();
+    }
     overlayWindow.webContents.send('prompter-settings-update', currentSettings);
 
     if (sanitized.captureExclusion !== undefined) {
@@ -858,7 +1000,12 @@ ipcMain.handle('update-settings', (_event, newSettings) => {
 
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (sanitized.theme) {
-      mainWindow.setBackgroundColor(sanitized.theme === 'dark' ? '#09090b' : '#f5f6f8');
+      const bgMap = {
+        dark: '#09090b',
+        glass: '#101012',
+        light: '#f5f6f8',
+      };
+      mainWindow.setBackgroundColor(bgMap[sanitized.theme] || '#f5f6f8');
     }
     mainWindow.webContents.send('prompter-settings-update', currentSettings);
   }
@@ -917,14 +1064,14 @@ ipcMain.handle('close-app', () => {
   app.quit();
 });
 
-// Streaming Voice Follow Engine Handlers (Zipformer2 + Silero VAD)
+// Streaming Voice Follow Engine Handlers (tinyASR WASM + built-in Silero VAD)
 ipcMain.handle('voice-get-status', () => {
   return voiceEngine.getStatus();
 });
 
-ipcMain.handle('voice-start', async () => {
-  voiceEngine.setSensitivity(currentSettings.voiceSensitivity);
-  return await voiceEngine.start();
+ipcMain.handle('voice-start', async (_event, scriptText) => {
+  const ctx = typeof scriptText === 'string' ? scriptText.slice(0, MAX_SCRIPT_CHARS) : currentScript;
+  return await voiceEngine.start(ctx);
 });
 
 ipcMain.handle('voice-stop', async () => {
@@ -932,12 +1079,13 @@ ipcMain.handle('voice-stop', async () => {
   return { success: true };
 });
 
-ipcMain.handle('voice-reset-stream', () => {
-  voiceEngine.resetStream();
+ipcMain.handle('voice-reset-stream', (_event, scriptText) => {
+  const ctx = typeof scriptText === 'string' ? scriptText.slice(0, MAX_SCRIPT_CHARS) : currentScript;
+  voiceEngine.resetStream(ctx);
   return { success: true };
 });
 
-ipcMain.on('voice-audio-chunk', (event, rawSamples) => {
+ipcMain.on('voice-audio-chunk', (_event, rawSamples) => {
   if (!rawSamples) return;
   let float32 = null;
   if (rawSamples instanceof Float32Array) {
@@ -962,10 +1110,5 @@ ipcMain.on('voice-audio-chunk', (event, rawSamples) => {
 
   if (!float32 || float32.length === 0) return;
 
-  const events = voiceEngine.pushAudio(float32);
-  if (events.length > 0 && event.sender && !event.sender.isDestroyed()) {
-    for (const ev of events) {
-      event.sender.send('voice-event', ev);
-    }
-  }
+  voiceEngine.pushAudio(float32);
 });

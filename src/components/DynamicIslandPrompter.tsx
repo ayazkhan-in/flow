@@ -8,18 +8,24 @@ import {
   Plus,
   Sun,
   Moon,
+  Droplet,
 } from 'lucide-react';
 import { PrompterSettings } from '../types';
 import { ScriptMatcher } from '../utils/scriptMatcher';
 import { AudioCapture } from '../utils/audioCapture';
 import { resolvePrompterStatus, PrompterStatusInfo } from '../utils/prompterStatus';
 import { RangeSlider } from './RangeSlider';
+import { LiquidGlassCanvas } from './LiquidGlassCanvas';
 
 interface DynamicIslandPrompterProps {
   script: string;
   settings: PrompterSettings;
   isPreview?: boolean;
   initialPlaying?: boolean;
+  /** Optional static backdrop image for real-time WebGL2 glass refraction in previews */
+  glassBackdropSrc?: string;
+  glassStageWidth?: number;
+  glassStageHeight?: number;
   onExit?: () => void;
   onUpdateSettings?: (settings: Partial<PrompterSettings>) => void;
   onStateChange?: (state: {
@@ -42,11 +48,48 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
   settings,
   isPreview = false,
   initialPlaying,
+  glassBackdropSrc,
+  glassStageWidth,
+  glassStageHeight,
   onExit,
   onUpdateSettings,
   onStateChange,
 }) => {
-  const isDark = settings.theme === 'dark';
+  const isGlass = settings.theme === 'glass';
+  const isDark = settings.theme === 'dark' || isGlass;
+  const needsGlassFirstFrame = isGlass && (Boolean(glassBackdropSrc) || (!isPreview && settings.captureExclusion !== false));
+  const [glassShaderReady, setGlassShaderReady] = useState(false);
+  const [isEntranceReady, setIsEntranceReady] = useState(() => !needsGlassFirstFrame);
+
+  // Reset shader ready flag when switching out of glass mode
+  useEffect(() => {
+    if (!isGlass) {
+      setGlassShaderReady(false);
+      setIsEntranceReady(true);
+    }
+  }, [isGlass]);
+
+  // Wait for the first real WebGL2 glass frame + 1 paint tick so the shader upload never
+  // collides with the slide-in animation (safety timeout prevents stalling on cold start).
+  useEffect(() => {
+    if (isEntranceReady || !needsGlassFirstFrame) return;
+    if (glassShaderReady) {
+      let innerRaf = 0;
+      const outerRaf = requestAnimationFrame(() => {
+        innerRaf = requestAnimationFrame(() => {
+          setIsEntranceReady(true);
+        });
+      });
+      return () => {
+        cancelAnimationFrame(outerRaf);
+        if (innerRaf) cancelAnimationFrame(innerRaf);
+      };
+    }
+    const timer = window.setTimeout(() => {
+      setIsEntranceReady(true);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [isEntranceReady, needsGlassFirstFrame, glassShaderReady]);
 
   const [isPlaying, setIsPlaying] = useState(initialPlaying ?? !isPreview);
   const [currentWordIndex, setCurrentWordIndex] = useState(0);
@@ -54,8 +97,11 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
   const [showSettingsPopover, setShowSettingsPopover] = useState(false);
   const [isCameraActive, setIsCameraActive] = useState(true);
 
-  // Voice Follow state (audioLevel is driven via DOM refs to avoid 60fps word-list re-renders)
-  const waveformBarRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  // Voice Follow state (audioLevel is driven via SVG wave refs to avoid 60fps word-list re-renders)
+  const wavePathPrimaryRef = useRef<SVGPathElement | null>(null);
+  const wavePathSecondaryRef = useRef<SVGPathElement | null>(null);
+  const audioLevelRef = useRef(0);
+  const smoothedWaveLevelRef = useRef(0);
   const isSpeakingRef = useRef(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isModelLoaded, setIsModelLoaded] = useState<boolean>(
@@ -86,26 +132,21 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     scriptMatcherRef.current.setScript(script);
   }, [script]);
 
-  // Audio capture & decoupled spoken-word cursor refs
+  // Audio capture & cursor refs
   const audioCaptureRef = useRef<AudioCapture | null>(null);
   const currentWordIndexRef = useRef(currentWordIndex);
   currentWordIndexRef.current = currentWordIndex;
-  const spokenWordIndexRef = useRef(0);
-
-  // Keep reading lead target in sync if user adjusts leadWords mid-session
-  useEffect(() => {
-    if (settings.playbackMode === 'voice' && hasMatchedSpeechRef.current && totalWords > 0) {
-      const lead = Math.max(0, settings.leadWords ?? 3);
-      const nextTarget = Math.min(totalWords - 1, spokenWordIndexRef.current + lead);
-      targetWordIndexRef.current = nextTarget;
-      setTargetWordIndex(nextTarget);
-    }
-  }, [settings.leadWords, settings.playbackMode, totalWords]);
+  const scriptRef = useRef(script);
+  scriptRef.current = script;
 
   // Words per minute timing for Manual mode
   const msPerWord = Math.max((60 / Math.max(settings.speed, 60)) * 1000, 150);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const settingsBtnRef = useRef<HTMLButtonElement>(null);
+  const showSettingsPopoverRef = useRef(showSettingsPopover);
+  showSettingsPopoverRef.current = showSettingsPopover;
 
   // Manual scroll tracking with auto-scroll back
   const isUserScrollingRef = useRef(false);
@@ -340,44 +381,24 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
               currentWordIndexRef.current = Math.floor(nextFloat);
             }
           } else {
-            // Voice follow mode: sweep smoothly across letters toward confirmed target word
-            const updateMs = Math.max(50, Math.min(1000, settingsRef.current.updateSpeed ?? 150));
-            const speedScale = Math.max(0.55, Math.min(2.6, 220 / updateMs));
-
-            let targetFloat = hasMatchedSpeechRef.current
+            // Voice follow mode: sweep smoothly across letters directly to the spoken word
+            const targetFloat = hasMatchedSpeechRef.current
               ? Math.min(total - 0.001, targetWordIndexRef.current + 0.995)
               : 0;
 
-            // Optional gentle coasting when pauseOnSilence is disabled
-            if (
-              settingsRef.current.pauseOnSilence === false &&
-              hasMatchedSpeechRef.current &&
-              !isSpeakingRef.current
-            ) {
-              const leashMax = Math.min(
-                total - 0.001,
-                spokenWordIndexRef.current + Math.max(2, (settingsRef.current.leadWords ?? 3) + 3)
-              );
-              if (floatIndexRef.current < leashMax) {
-                const coastWordsPerSec = (1000 / msPerWordRef.current) * 0.55;
-                targetFloat = Math.min(leashMax, Math.max(targetFloat, floatIndexRef.current + coastWordsPerSec * dt));
-              }
-            }
-
             if (floatIndexRef.current < targetFloat) {
               const remaining = targetFloat - floatIndexRef.current;
-              const sweepRate = Math.max(2.8, Math.min(16, remaining * 5.2)) * speedScale;
+              const sweepRate = Math.max(3.5, Math.min(18, remaining * 6.5));
               floatIndexRef.current = Math.min(targetFloat, floatIndexRef.current + sweepRate * dt);
             } else if (hasMatchedSpeechRef.current && floatIndexRef.current > targetFloat + 0.5) {
-              // Smoothly glide backward on confirmed re-read re-sync
               const excess = floatIndexRef.current - targetFloat;
-              const backRate = Math.max(4, Math.min(16, excess * 6)) * speedScale;
+              const backRate = Math.max(4, Math.min(16, excess * 6));
               floatIndexRef.current = Math.max(targetFloat, floatIndexRef.current - backRate * dt);
             }
 
             const newInt = Math.min(total - 1, Math.floor(floatIndexRef.current));
             currentWordIndexRef.current = newInt;
-            if (newInt >= total - 1 && spokenWordIndexRef.current >= total - 1) {
+            if (newInt >= total - 1 && targetWordIndexRef.current >= total - 1) {
               setCurrentWordIndex(total - 1);
             }
           }
@@ -469,20 +490,64 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     }, 1800);
   }, []);
 
-  // Direct DOM bar height updater (zero React re-renders on audio metering ticks)
+  // Update live mic level for the minimal SVG wave (zero React re-renders)
   const updateWaveformBars = useCallback((lvl: number, speakingOverride?: boolean) => {
     const speakingNow = speakingOverride !== undefined ? speakingOverride : isSpeakingRef.current;
-    const multipliers = [5, 9, 13, 15, 13, 9, 5];
-    const baseHeights = [4, 6, 8, 10, 8, 6, 4];
-    for (let i = 0; i < multipliers.length; i++) {
-      const bar = waveformBarRefs.current[i];
-      if (!bar) continue;
-      const h = speakingNow
-        ? Math.min(14, Math.max(4, Math.round(baseHeights[i] * 0.55 + lvl * multipliers[i])))
-        : baseHeights[i];
-      bar.style.height = `${h}px`;
-    }
+    audioLevelRef.current = speakingNow || lvl > 0.04 ? Math.min(1, Math.max(0, lvl)) : 0;
   }, []);
+
+  // Smooth 60/120fps minimal dual-layer sine wave animation (runs only when wave is visible)
+  const showVoiceWave = settings.playbackMode === 'voice' && settings.micEnabled !== false && isPlaying;
+  useEffect(() => {
+    if (!showVoiceWave) {
+      smoothedWaveLevelRef.current = 0;
+      return;
+    }
+
+    let rafId = 0;
+    let phase = 0;
+    let lastTime = performance.now();
+    const width = 34;
+    const midY = 7;
+    const samples = 24;
+
+    const buildWavePath = (phaseOffset: number, amp: number, freq: number) => {
+      let d = '';
+      for (let i = 0; i <= samples; i++) {
+        const t = i / samples;
+        const x = (t * width).toFixed(2);
+        // Smooth sin^2 taper so both ends dissolve into a crisp hairline
+        const env = Math.sin(t * Math.PI);
+        const windowAmp = amp * env * env;
+        const y = (midY + Math.sin(t * Math.PI * freq + phase + phaseOffset) * windowAmp).toFixed(2);
+        d += i === 0 ? `M${x} ${y}` : `L${x} ${y}`;
+      }
+      return d;
+    };
+
+    const draw = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+
+      const targetLevel = audioLevelRef.current > 0 ? audioLevelRef.current : isSpeakingRef.current ? 0.32 : 0;
+      const smoothRate = targetLevel > smoothedWaveLevelRef.current ? 14 : 6;
+      smoothedWaveLevelRef.current += (targetLevel - smoothedWaveLevelRef.current) * (1 - Math.exp(-smoothRate * dt));
+
+      const lvl = smoothedWaveLevelRef.current;
+      phase -= (2.4 + lvl * 7.5) * dt;
+
+      const primaryAmp = 0.9 + lvl * 4.4;
+      const secondaryAmp = 0.55 + lvl * 3.1;
+
+      wavePathPrimaryRef.current?.setAttribute('d', buildWavePath(0, primaryAmp, 3.2));
+      wavePathSecondaryRef.current?.setAttribute('d', buildWavePath(1.4, secondaryAmp, 2.4));
+
+      rafId = requestAnimationFrame(draw);
+    };
+
+    rafId = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(rafId);
+  }, [showVoiceWave]);
 
   // Ensure local streaming voice engine is loaded (auto-starts cleanly if needed)
   useEffect(() => {
@@ -503,7 +568,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
           isLoadingModelRef.current = true;
           setIsLoadingModel(true);
           try {
-            const res = await window.electronAPI.startVoiceEngine();
+            const res = await window.electronAPI.startVoiceEngine(scriptRef.current);
             if (!cancelled) {
               setIsModelLoaded(Boolean(res?.success));
               if (!res?.success) setVoiceStatus('error');
@@ -529,7 +594,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     };
   }, [isPreview, settings.playbackMode]);
 
-  // Subscribe to streaming Zipformer2 + Silero VAD events from main process
+  // Subscribe to streaming tinyASR events (commit / partial / eou) from main process
   useEffect(() => {
     if (
       isPreview ||
@@ -543,62 +608,80 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
       return;
     }
 
+    const formatWords = (list?: { text: string; join?: boolean }[]) => {
+      if (!list || list.length === 0) return '';
+      let out = '';
+      for (const w of list) {
+        if (!w?.text) continue;
+        out += out && !w.join ? ` ${w.text}` : w.text;
+      }
+      return out.trim();
+    };
+
+    const applyMatchResult = (matchResult: { newWordIndex: number; matchedText: string; status: 'matched' | 'holding' | 'skipped' }) => {
+      setMatchingStatus(matchResult.status);
+      if (matchResult.status === 'matched' || matchResult.status === 'skipped') {
+        if (isUserScrollingRef.current) {
+          if (scrollResumeTimerRef.current !== null) {
+            window.clearTimeout(scrollResumeTimerRef.current);
+            scrollResumeTimerRef.current = null;
+          }
+          isUserScrollingRef.current = false;
+          setIsUserScrolling(false);
+        }
+        hasMatchedSpeechRef.current = true;
+        targetWordIndexRef.current = matchResult.newWordIndex;
+        setTargetWordIndex(matchResult.newWordIndex);
+        setMatchedText(matchResult.matchedText);
+      }
+    };
+
     const unsub = window.electronAPI.onVoiceEvent((ev) => {
       if (!isMountedRef.current || !isPlayingRef.current) return;
 
-      if (ev.type === 'speech-state') {
-        isSpeakingRef.current = ev.isSpeaking;
-        setIsSpeaking(ev.isSpeaking);
-        setVoiceStatus(ev.isSpeaking ? 'listening' : 'idle');
-        if (!ev.isSpeaking) updateWaveformBars(0, false);
+      if (ev.type === 'error') {
+        setVoiceStatus('error');
         return;
       }
 
-      if (ev.type === 'transcript' && ev.text) {
-        const text = ev.text.trim();
-        if (!text) return;
+      if (typeof ev.latencyMs === 'number') {
+        setVoiceLatencyMs(ev.latencyMs);
+      }
 
-        isSpeakingRef.current = ev.isSpeaking;
-        setIsSpeaking(ev.isSpeaking);
-        setLastTranscript(text);
-        if (typeof ev.latencyMs === 'number') {
-          setVoiceLatencyMs(ev.latencyMs);
+      if (ev.type === 'eou') {
+        if ((ev.p ?? 0) > 0.5) {
+          isSpeakingRef.current = false;
+          setIsSpeaking(false);
+          updateWaveformBars(0, false);
+          setVoiceStatus('listening');
         }
+        return;
+      }
 
-        const allowSkip = settingsRef.current.autoSkipAhead !== false;
-        const matchResult = scriptMatcherRef.current.matchStreaming(
-          ev.utteranceId ?? 0,
-          text,
-          spokenWordIndexRef.current,
-          {
-            autoSkipAhead: allowSkip,
-            isEndpoint: ev.isEndpoint,
-          }
-        );
-        setMatchingStatus(matchResult.status);
+      if (ev.type === 'commit' && ev.words && ev.words.length > 0) {
+        const text = formatWords(ev.words);
+        if (text) setLastTranscript(text);
+        isSpeakingRef.current = true;
+        setIsSpeaking(true);
+        setVoiceStatus('transcribing');
+        applyMatchResult(scriptMatcherRef.current.applyCommit(ev.words));
+        return;
+      }
 
-        if (matchResult.status === 'matched' || (matchResult.status === 'skipped' && allowSkip)) {
-          if (isUserScrollingRef.current) {
-            if (scrollResumeTimerRef.current !== null) {
-              window.clearTimeout(scrollResumeTimerRef.current);
-              scrollResumeTimerRef.current = null;
-            }
-            isUserScrollingRef.current = false;
-            setIsUserScrolling(false);
-          }
-
-          // Update true spoken cursor independently of visual reading lead
-          spokenWordIndexRef.current = matchResult.newWordIndex;
-
-          const lead = Math.max(0, settingsRef.current.leadWords ?? 3);
-          const offsetTarget = Math.min(totalWords - 1, matchResult.newWordIndex + lead);
-          hasMatchedSpeechRef.current = true;
-          targetWordIndexRef.current = offsetTarget;
-          setTargetWordIndex(offsetTarget);
-          setMatchedText(matchResult.matchedText);
+      if (ev.type === 'partial') {
+        const open = ev.open || [];
+        const tail = ev.tail || [];
+        const speaking = open.length > 0 || tail.length > 0;
+        isSpeakingRef.current = speaking;
+        setIsSpeaking(speaking);
+        setVoiceStatus(speaking ? 'transcribing' : 'listening');
+        if (!speaking) {
+          updateWaveformBars(0, false);
+          return;
         }
-
-        setVoiceStatus(ev.isSpeaking ? 'listening' : 'idle');
+        const text = formatWords([...open, ...tail]);
+        if (text) setLastTranscript(text);
+        applyMatchResult(scriptMatcherRef.current.applyPartial(open, tail));
       }
     });
 
@@ -699,13 +782,12 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     setIsUserScrolling(false);
     hasMatchedSpeechRef.current = clamped > 0;
     floatIndexRef.current = clamped;
-    spokenWordIndexRef.current = clamped;
     currentWordIndexRef.current = clamped;
     targetWordIndexRef.current = clamped;
     setCurrentWordIndex(clamped);
     setTargetWordIndex(clamped);
-    scriptMatcherRef.current.reset();
-    window.electronAPI?.resetVoiceStream?.();
+    scriptMatcherRef.current.reset(clamped);
+    window.electronAPI?.resetVoiceStream?.(scriptRef.current);
     syncWordDomClasses(clamped, 0, totalWords);
   }, [totalWords, syncWordDomClasses]);
 
@@ -715,7 +797,6 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     hasMatchedSpeechRef.current = false;
     floatIndexRef.current = 0;
     userWheelOffsetRef.current = 0;
-    spokenWordIndexRef.current = 0;
     currentWordIndexRef.current = 0;
     targetWordIndexRef.current = 0;
     setCurrentWordIndex(0);
@@ -724,8 +805,8 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
     setMatchingStatus('waiting');
     setLastTranscript('');
     setMatchedText('');
-    scriptMatcherRef.current.reset();
-    window.electronAPI?.resetVoiceStream?.();
+    scriptMatcherRef.current.reset(0);
+    window.electronAPI?.resetVoiceStream?.(scriptRef.current);
     syncWordDomClasses(0, 0, totalWords);
   }, [totalWords, syncWordDomClasses]);
 
@@ -753,6 +834,10 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
         jumpToWord(currentWordIndexRef.current - 5);
       } else if (e.code === 'Escape') {
         e.preventDefault();
+        if (showSettingsPopoverRef.current) {
+          setShowSettingsPopover(false);
+          return;
+        }
         handleExit();
       }
     };
@@ -843,7 +928,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
       isLoadingModelRef.current = true;
       setIsLoadingModel(true);
       try {
-        const res = await window.electronAPI.startVoiceEngine();
+        const res = await window.electronAPI.startVoiceEngine(scriptRef.current);
         if (res?.success && isMountedRef.current) {
           setIsModelLoaded(true);
           setIsPlaying(true);
@@ -880,6 +965,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
   const opacityVal = Math.min(100, Math.max(25, settings.opacity ?? 96));
   const alpha = opacityVal / 100;
   const transparencyPercent = 100 - opacityVal;
+  const frostingVal = Math.min(100, Math.max(0, settings.glassFrosting ?? 40));
 
   const fontFamilyMap: Record<string, string> = {
     'plus-jakarta': "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif",
@@ -897,47 +983,96 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
         ? 'justify-end text-right'
         : 'justify-start text-left';
 
-  // Expand overlay window bounds cleanly while the settings dropdown is open
+  // Close Quick Tuning menu cleanly on outside click (never on mouseleave while dragging sliders)
+  useEffect(() => {
+    if (!showSettingsPopover) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target) || settingsBtnRef.current?.contains(target)) {
+        return;
+      }
+      setShowSettingsPopover(false);
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    return () => window.removeEventListener('pointerdown', handlePointerDown);
+  }, [showSettingsPopover]);
+
+  // Expand overlay window bounds cleanly while the settings menu is open (without flapping on toggle)
+  const hasSyncedExpandedRef = useRef(false);
   useEffect(() => {
     if (isPreview) return;
+    if (!hasSyncedExpandedRef.current && !showSettingsPopover) {
+      hasSyncedExpandedRef.current = true;
+      return;
+    }
+    hasSyncedExpandedRef.current = true;
     window.electronAPI?.setOverlayExpanded?.(showSettingsPopover);
+  }, [showSettingsPopover, isPreview]);
+
+  useEffect(() => {
+    if (isPreview) return;
     return () => {
       window.electronAPI?.setOverlayExpanded?.(false);
     };
-  }, [showSettingsPopover, isPreview]);
+  }, [isPreview]);
 
   return (
     <div className={`relative flex flex-col items-center justify-start select-none ${isPreview ? 'w-auto' : 'w-full h-full'}`}>
-      {/* 
-        Outer group + relative wrapper keeps the rounded notch card clipped cleanly
-        while letting the settings dropdown float below it without overflow clipping.
+      {/*
+        Card wrapper keeps explicit width so resizing width/height happens in pure CSS
+        inside the fixed expanded overlay canvas while the Quick Tuning menu stays anchored in place.
       */}
       <div
-        onMouseLeave={() => {
-          setShowSettingsPopover(false);
-        }}
         className="group relative flex flex-col items-center"
         style={{
-          width: isPreview ? `${settings.width || 560}px` : '100%',
+          width: `${settings.width || 560}px`,
           maxWidth: '100%',
         }}
       >
         <div
-          className={`relative overflow-hidden flex flex-col justify-between animate-notch-entrance w-full ${
+          className={`relative overflow-hidden flex flex-col justify-between w-full ${
+            isEntranceReady ? 'animate-notch-entrance' : 'opacity-0 pointer-events-none'
+          } ${
             isDark ? 'text-white' : 'text-zinc-900'
+          } ${isGlass ? 'glass-notch-shell' : ''} ${
+            isGlass && !glassShaderReady ? 'glass-notch-fallback' : ''
           }`}
           style={{
             height: `${settings.height || 152}px`,
-            backgroundColor: isDark ? `rgba(11, 11, 14, ${alpha})` : `rgba(255, 255, 255, ${alpha})`,
+            ...(isGlass
+              ? {
+                  ['--glass-alpha' as string]: `${Math.max(0.04, Math.min(0.46, 0.04 + (frostingVal / 100) * 0.40))}`,
+                  ['--glass-blur' as string]: `${(frostingVal * 0.1).toFixed(1)}px`,
+                  backgroundColor: glassShaderReady ? 'transparent' : undefined,
+                }
+              : {
+                  backgroundColor: isDark ? `rgba(11, 11, 14, ${alpha})` : `rgba(255, 255, 255, ${alpha})`,
+                  boxShadow: isDark
+                    ? `0 12px 28px -4px rgba(0, 0, 0, ${0.8 * alpha})`
+                    : `0 10px 28px -6px rgba(0, 0, 0, ${0.14 * alpha})`,
+                }),
             borderTopLeftRadius: '0px',
             borderTopRightRadius: '0px',
             borderBottomLeftRadius: '32px',
             borderBottomRightRadius: '32px',
-            boxShadow: isDark
-              ? `0 12px 28px -4px rgba(0, 0, 0, ${0.8 * alpha})`
-              : `0 10px 28px -6px rgba(0, 0, 0, ${0.14 * alpha})`,
           }}
         >
+        {/* BubuOS-inspired real-time WebGL2 Liquid Glass shader layer */}
+        {isGlass && (
+          <LiquidGlassCanvas
+            width={settings.width || 560}
+            height={settings.height || 152}
+            cornerRadius={32}
+            opacity={opacityVal}
+            frosting={frostingVal}
+            backdropImageSrc={glassBackdropSrc}
+            stageWidth={glassStageWidth}
+            stageHeight={glassStageHeight}
+            useDesktopCapture={!glassBackdropSrc && !isPreview && settings.captureExclusion !== false}
+            onReadyChange={setGlassShaderReady}
+          />
+        )}
         {/* =========================================================================
             1. TOP CONTROLS OVERLAY (Hidden at rest so text sits right below webcam)
             ========================================================================= */}
@@ -948,9 +1083,11 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
               : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto'
           }`}
           style={{
-            background: isDark
-              ? 'linear-gradient(180deg, rgba(11, 11, 14, 0.94) 0%, rgba(11, 11, 14, 0.72) 72%, rgba(11, 11, 14, 0) 100%)'
-              : 'linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.78) 72%, rgba(255, 255, 255, 0) 100%)',
+            background: isGlass
+              ? 'linear-gradient(180deg, rgba(16, 16, 18, 0.54) 0%, rgba(16, 16, 18, 0.24) 72%, rgba(16, 16, 18, 0) 100%)'
+              : isDark
+                ? 'linear-gradient(180deg, rgba(11, 11, 14, 0.94) 0%, rgba(11, 11, 14, 0.72) 72%, rgba(11, 11, 14, 0) 100%)'
+                : 'linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.78) 72%, rgba(255, 255, 255, 0) 100%)',
           }}
         >
           {/* Left: Exit/Close button */}
@@ -1009,7 +1146,8 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
 
             {/* Settings Quick Tuning Dropdown Toggle */}
             <button
-              onClick={() => setShowSettingsPopover(!showSettingsPopover)}
+              ref={settingsBtnRef}
+              onClick={() => setShowSettingsPopover((open) => !open)}
               className={`w-6 h-6 rounded-md flex items-center justify-center transition-colors cursor-pointer active:scale-95 ${
                 showSettingsPopover
                   ? isDark
@@ -1032,7 +1170,7 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
         <div
           ref={containerRef}
           onWheel={handleWheel}
-          className={`animate-notch-content overflow-hidden select-none flex-1 min-h-0 w-full px-7 relative cursor-default ${
+          className={`animate-notch-content overflow-hidden select-none flex-1 min-h-0 w-full px-7 relative z-10 cursor-default ${
             resolvedTextAlign === 'center' ? 'text-center' : resolvedTextAlign === 'right' ? 'text-right' : 'text-left'
           }`}
           style={{
@@ -1086,22 +1224,35 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
             }`}
             title={statusInfo.tooltip}
           >
-            {/* Show vertical bars ONLY when microphone is being used */}
-            {isVoiceMode && settings.micEnabled !== false && isPlaying && (
-              <div className="flex items-center space-x-[2.5px] h-3.5">
-                {[4, 6, 9, 11, 9, 6, 4].map((defaultH, i) => (
-                  <span
-                    key={i}
-                    ref={(el) => {
-                      waveformBarRefs.current[i] = el;
-                    }}
-                    style={{ height: `${defaultH}px` }}
-                    className={`w-[2px] rounded-full transition-[height] duration-75 ${
-                      isDark ? 'bg-sky-400' : 'bg-blue-600'
-                    }`}
-                  />
-                ))}
-              </div>
+            {/* Minimal fluid voice wave indicator (shown only when mic is active) */}
+            {showVoiceWave && (
+              <svg
+                width="34"
+                height="14"
+                viewBox="0 0 34 14"
+                fill="none"
+                aria-hidden="true"
+                className={`shrink-0 ${isDark ? 'text-sky-400' : 'text-blue-600'}`}
+              >
+                <path
+                  ref={wavePathSecondaryRef}
+                  d="M0 7 L34 7"
+                  stroke="currentColor"
+                  strokeWidth="1.1"
+                  strokeOpacity="0.34"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  ref={wavePathPrimaryRef}
+                  d="M0 7 L34 7"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeOpacity="0.92"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
             )}
 
             {/* Clean Status Text */}
@@ -1112,85 +1263,125 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
         </div>
         </div>
 
-        {/* =========================================================================
-            4. FLOATING QUICK TUNING DROPDOWN (Renders outside card clip)
-            ========================================================================= */}
-        {showSettingsPopover && (
-          <div
-            className={`absolute right-3 top-8 w-60 rounded-2xl p-3.5 z-50 text-xs space-y-3 ${
-              isDark ? 'bg-[#18181c] text-zinc-100' : 'bg-white text-zinc-900'
-            }`}
-            style={{
-              boxShadow: isDark
-                ? '0 16px 36px -6px rgba(0, 0, 0, 0.85)'
-                : '0 14px 32px -6px rgba(15, 23, 42, 0.18)',
-            }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className={`flex-1 inline-flex items-center p-0.5 rounded-xl ${isDark ? 'bg-zinc-800/90' : 'bg-[#eceef2]'}`}>
-                <button
-                  onClick={() => onUpdateSettings?.({ playbackMode: 'manual' })}
-                  className={`flex-1 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
-                    settings.playbackMode === 'manual'
-                      ? isDark
-                        ? 'bg-[#323238] text-white shadow-xs'
-                        : 'bg-white text-zinc-900 shadow-xs'
-                      : isDark
-                        ? 'text-zinc-400 hover:text-zinc-200'
-                        : 'text-zinc-500 hover:text-zinc-900'
-                  }`}
-                >
-                  Manual
-                </button>
-                <button
-                  onClick={() => onUpdateSettings?.({ playbackMode: 'voice', micEnabled: true })}
-                  className={`flex-1 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
-                    settings.playbackMode === 'voice'
-                      ? isDark
-                        ? 'bg-[#323238] text-white shadow-xs'
-                        : 'bg-white text-zinc-900 shadow-xs'
-                      : isDark
-                        ? 'text-zinc-400 hover:text-zinc-200'
-                        : 'text-zinc-500 hover:text-zinc-900'
-                  }`}
-                >
-                  <span>Voice</span>
-                  <span
-                    className={`px-1.5 py-[0.5px] rounded-full text-[8px] font-semibold uppercase tracking-wider leading-tight ${
-                      isDark
-                        ? 'bg-sky-500/20 text-sky-300'
-                        : 'bg-blue-500/12 text-blue-600'
-                    }`}
-                  >
-                    Beta
-                  </span>
-                </button>
-              </div>
+      </div>
 
+      {/* =========================================================================
+          4. DETACHED QUICK TUNING MENU
+          Anchored to the fixed overlay center (outside the resizing card) so
+          dragging Width or Height never moves the sliders under the cursor.
+          ========================================================================= */}
+      {showSettingsPopover && (
+        <div className="absolute inset-x-0 top-10 flex justify-center pointer-events-none z-50">
+          <div
+            ref={popoverRef}
+            className={`animate-popover-in pointer-events-auto w-[272px] rounded-2xl p-4 text-xs ${
+              isGlass
+                ? 'glass-popover text-zinc-100'
+                : isDark
+                  ? 'backdrop-blur-xl border bg-[#16161a]/95 border-white/[0.08] text-zinc-100'
+                  : 'backdrop-blur-xl border bg-white/95 border-zinc-200/80 text-zinc-900'
+            }`}
+          style={
+            isGlass
+              ? undefined
+              : {
+                  boxShadow: isDark
+                    ? '0 22px 48px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.03) inset'
+                    : '0 20px 44px -12px rgba(15, 23, 42, 0.22), 0 4px 12px -4px rgba(15, 23, 42, 0.08)',
+                }
+          }
+        >
+          {/* Mode + Theme row */}
+          <div className="flex items-center gap-2 pb-3.5">
+            <div className={`flex-1 inline-flex items-center p-0.5 rounded-xl ${isDark ? 'bg-zinc-900/90 border border-white/[0.05]' : 'bg-zinc-100/90'}`}>
               <button
-                onClick={() => onUpdateSettings?.({ theme: isDark ? 'light' : 'dark' })}
-                className={`p-1.5 rounded-xl transition-colors cursor-pointer ${
-                  isDark
-                    ? 'bg-zinc-800 text-zinc-300 hover:text-white hover:bg-zinc-700'
-                    : 'bg-[#eceef2] text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200'
+                onClick={() => onUpdateSettings?.({ playbackMode: 'manual' })}
+                className={`flex-1 py-1.5 rounded-[10px] text-[11px] font-medium transition-all cursor-pointer ${
+                  settings.playbackMode === 'manual'
+                    ? isDark
+                      ? 'bg-[#2c2c32] text-white shadow-xs'
+                      : 'bg-white text-zinc-900 shadow-xs'
+                    : isDark
+                      ? 'text-zinc-400 hover:text-zinc-200'
+                      : 'text-zinc-500 hover:text-zinc-900'
                 }`}
-                title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
               >
-                {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                Manual
+              </button>
+              <button
+                onClick={() => onUpdateSettings?.({ playbackMode: 'voice', micEnabled: true })}
+                className={`flex-1 py-1.5 rounded-[10px] text-[11px] font-medium transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                  settings.playbackMode === 'voice'
+                    ? isDark
+                      ? 'bg-[#2c2c32] text-white shadow-xs'
+                      : 'bg-white text-zinc-900 shadow-xs'
+                    : isDark
+                      ? 'text-zinc-400 hover:text-zinc-200'
+                      : 'text-zinc-500 hover:text-zinc-900'
+                }`}
+              >
+                <span>Voice</span>
+                <span
+                  className={`px-1.5 py-[1px] rounded-full text-[8px] font-semibold uppercase tracking-wider leading-none ${
+                    isDark
+                      ? 'bg-sky-500/20 text-sky-300'
+                      : 'bg-blue-500/12 text-blue-600'
+                  }`}
+                >
+                  Beta
+                </span>
               </button>
             </div>
 
-            {settings.playbackMode === 'manual' ? (
+            <button
+              onClick={() => {
+                const nextTheme =
+                  settings.theme === 'light'
+                    ? 'dark'
+                    : settings.theme === 'dark'
+                      ? 'glass'
+                      : 'light';
+                onUpdateSettings?.({ theme: nextTheme });
+              }}
+              className={`w-8 h-8 rounded-xl flex items-center justify-center transition-all cursor-pointer shrink-0 active:scale-95 ${
+                isGlass
+                  ? 'bg-white/12 border border-white/18 text-zinc-100 hover:text-white hover:bg-white/20'
+                  : isDark
+                    ? 'bg-zinc-900/90 border border-white/[0.05] text-zinc-300 hover:text-white hover:bg-zinc-800'
+                    : 'bg-zinc-100/90 text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/80'
+              }`}
+              title={
+                settings.theme === 'light'
+                  ? 'Switch to Dark Mode'
+                  : settings.theme === 'dark'
+                    ? 'Switch to Liquid Glass Mode'
+                    : 'Switch to Light Mode'
+              }
+            >
+              {isGlass ? (
+                <Droplet className="w-3.5 h-3.5" />
+              ) : isDark ? (
+                <Moon className="w-3.5 h-3.5" />
+              ) : (
+                <Sun className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+
+          <div className={`border-t pt-3.5 space-y-3.5 ${isDark ? 'border-white/[0.06]' : 'border-zinc-200/70'}`}>
+            {settings.playbackMode === 'manual' && (
               <div>
-                <div className="flex justify-between mb-1.5">
-                  <span className={isDark ? 'text-zinc-400 text-[11px]' : 'text-zinc-500 text-[11px]'}>Speed</span>
-                  <span className="font-mono font-semibold text-[11px]">{settings.speed} WPM</span>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className={`text-[11px] font-medium ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>Speed</span>
+                  <span className={`font-mono tabular-nums text-[11px] font-semibold ${isDark ? 'text-zinc-200' : 'text-zinc-800'}`}>
+                    {settings.speed} WPM
+                  </span>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
                   <button
                     onClick={() => onUpdateSettings?.({ speed: Math.max(settings.speed - 10, 60) })}
-                    className={`p-1 rounded-lg cursor-pointer transition-colors ${
-                      isDark ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300' : 'bg-[#f2f3f6] hover:bg-zinc-200 text-zinc-700'
+                    className={`w-6 h-6 rounded-lg flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                      isDark ? 'bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300' : 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
                     }`}
                   >
                     <Minus className="w-3 h-3" />
@@ -1205,35 +1396,22 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
                   />
                   <button
                     onClick={() => onUpdateSettings?.({ speed: Math.min(settings.speed + 10, 280) })}
-                    className={`p-1 rounded-lg cursor-pointer transition-colors ${
-                      isDark ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300' : 'bg-[#f2f3f6] hover:bg-zinc-200 text-zinc-700'
+                    className={`w-6 h-6 rounded-lg flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                      isDark ? 'bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300' : 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
                     }`}
                   >
                     <Plus className="w-3 h-3" />
                   </button>
                 </div>
               </div>
-            ) : (
-              <div>
-                <div className="flex justify-between mb-1.5">
-                  <span className={isDark ? 'text-zinc-400 text-[11px]' : 'text-zinc-500 text-[11px]'}>Reading Lead</span>
-                  <span className="font-mono font-semibold text-[11px]">+{settings.leadWords ?? 3} words</span>
-                </div>
-                <RangeSlider
-                  min={0}
-                  max={6}
-                  step={1}
-                  value={settings.leadWords ?? 3}
-                  onChange={(e) => onUpdateSettings?.({ leadWords: Number(e.target.value) })}
-                  className="w-full"
-                />
-              </div>
             )}
 
             <div>
-              <div className="flex justify-between mb-1.5">
-                <span className={isDark ? 'text-zinc-400 text-[11px]' : 'text-zinc-500 text-[11px]'}>Text Size</span>
-                <span className="font-mono font-semibold text-[11px]">{settings.fontSize || 19}px</span>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className={`text-[11px] font-medium ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>Text Size</span>
+                <span className={`font-mono tabular-nums text-[11px] font-semibold ${isDark ? 'text-zinc-200' : 'text-zinc-800'}`}>
+                  {settings.fontSize || 19}px
+                </span>
               </div>
               <RangeSlider
                 min={14}
@@ -1245,31 +1423,35 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-3.5">
               <div>
-                <div className="flex justify-between mb-1.5">
-                  <span className={isDark ? 'text-zinc-400 text-[11px]' : 'text-zinc-500 text-[11px]'}>Width</span>
-                  <span className="font-mono font-semibold text-[11px]">{settings.width || 560}</span>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className={`text-[11px] font-medium ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>Width</span>
+                  <span className={`font-mono tabular-nums text-[11px] font-semibold ${isDark ? 'text-zinc-200' : 'text-zinc-800'}`}>
+                    {settings.width || 560}
+                  </span>
                 </div>
                 <RangeSlider
                   min={420}
                   max={760}
                   step={10}
-                  value={settings.width || 560}
+                  value={Math.min(760, Math.max(420, settings.width || 560))}
                   onChange={(e) => onUpdateSettings?.({ width: Number(e.target.value) })}
                   className="w-full"
                 />
               </div>
               <div>
-                <div className="flex justify-between mb-1.5">
-                  <span className={isDark ? 'text-zinc-400 text-[11px]' : 'text-zinc-500 text-[11px]'}>Height</span>
-                  <span className="font-mono font-semibold text-[11px]">{settings.height || 152}</span>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className={`text-[11px] font-medium ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>Height</span>
+                  <span className={`font-mono tabular-nums text-[11px] font-semibold ${isDark ? 'text-zinc-200' : 'text-zinc-800'}`}>
+                    {settings.height || 152}
+                  </span>
                 </div>
                 <RangeSlider
                   min={120}
                   max={240}
                   step={4}
-                  value={settings.height || 152}
+                  value={Math.min(240, Math.max(120, settings.height || 152))}
                   onChange={(e) => onUpdateSettings?.({ height: Number(e.target.value) })}
                   className="w-full"
                 />
@@ -1277,9 +1459,11 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
             </div>
 
             <div>
-              <div className="flex justify-between mb-1.5">
-                <span className={isDark ? 'text-zinc-400 text-[11px]' : 'text-zinc-500 text-[11px]'}>Transparency</span>
-                <span className="font-mono font-semibold text-[11px]">{transparencyPercent}%</span>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className={`text-[11px] font-medium ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>Transparency</span>
+                <span className={`font-mono tabular-nums text-[11px] font-semibold ${isDark ? 'text-zinc-200' : 'text-zinc-800'}`}>
+                  {transparencyPercent}%
+                </span>
               </div>
               <RangeSlider
                 min={0}
@@ -1290,9 +1474,29 @@ export const DynamicIslandPrompter: React.FC<DynamicIslandPrompterProps> = ({
                 className="w-full"
               />
             </div>
+
+            {isGlass && (
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className={`text-[11px] font-medium ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>Frosting</span>
+                  <span className={`font-mono tabular-nums text-[11px] font-semibold ${isDark ? 'text-zinc-200' : 'text-zinc-800'}`}>
+                    {frostingVal}%
+                  </span>
+                </div>
+                <RangeSlider
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={frostingVal}
+                  onChange={(e) => onUpdateSettings?.({ glassFrosting: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </div>
+            )}
           </div>
-        )}
-      </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

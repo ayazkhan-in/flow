@@ -9,6 +9,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Screen Capture Privacy (WDA_EXCLUDEFROMCAPTURE)
   getCaptureStatus: () => ipcRenderer.invoke('get-capture-status'),
   setCaptureExclusion: (enabled) => ipcRenderer.invoke('set-capture-exclusion', enabled),
+  getOverlayCaptureContext: () => ipcRenderer.invoke('get-overlay-capture-context'),
+  onOverlayBoundsChanged: (callback) => {
+    const subscription = (_event, bounds) => callback(bounds);
+    ipcRenderer.on('overlay-bounds-changed', subscription);
+    return () => ipcRenderer.removeListener('overlay-bounds-changed', subscription);
+  },
 
   // Prompter control
   getPrompterData: () => ipcRenderer.invoke('get-prompter-data'),
@@ -69,11 +75,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('window-maximize-changed', sub);
   },
 
-  // Streaming Voice Follow Engine (Zipformer2 + Silero VAD)
+  // Streaming Voice Follow Engine (tinyASR WASM + built-in Silero VAD)
   getVoiceStatus: () => ipcRenderer.invoke('voice-get-status'),
-  startVoiceEngine: () => ipcRenderer.invoke('voice-start'),
+  startVoiceEngine: (scriptText) => ipcRenderer.invoke('voice-start', scriptText),
   stopVoiceEngine: () => ipcRenderer.invoke('voice-stop'),
-  resetVoiceStream: () => ipcRenderer.invoke('voice-reset-stream'),
+  resetVoiceStream: (scriptText) => ipcRenderer.invoke('voice-reset-stream', scriptText),
   sendAudioChunk: (samples16k) => ipcRenderer.send('voice-audio-chunk', samples16k),
   onVoiceEvent: (callback) => {
     const sub = (_event, payload) => callback(payload);

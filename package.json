@@ -31,23 +31,18 @@
       "dist/**/*",
       "electron/**/*"
     ],
-    "asarUnpack": [
-      "**/node_modules/sherpa-onnx-*/**"
-    ],
     "extraResources": [
       {
-        "from": "models/zipformer-en",
-        "to": "models/zipformer-en",
-        "filter": [
-          "encoder.int8.onnx",
-          "decoder.int8.onnx",
-          "joiner.int8.onnx",
-          "tokens.txt"
-        ]
+        "from": "vendor/tinyasr",
+        "to": "vendor/tinyasr"
       },
       {
-        "from": "models/silero_vad.onnx",
-        "to": "models/silero_vad.onnx"
+        "from": "models/tinyasr",
+        "to": "models/tinyasr",
+        "filter": [
+          "en-ru-uk.tzf",
+          "silero_vad.onnx"
+        ]
       },
       {
         "from": "public/flow-app-logo.png",
@@ -96,7 +91,6 @@
     "posthog-js": "^1.456.7",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "sherpa-onnx-node": "^2.0.3",
     "tailwind-merge": "^3.5.0"
   },
   "devDependencies": {

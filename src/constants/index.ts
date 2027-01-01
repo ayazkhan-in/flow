@@ -17,17 +17,24 @@ export const DEFAULT_SETTINGS: PrompterSettings = {
   highlightActiveLine: true,
   showTimeRemaining: true,
   notchGlow: false,
-  theme: 'light',
+  theme: 'glass',
+  glassFrosting: 40, // 0 - 100% frosting amount for Liquid Glass theme
   playbackMode: 'voice', // 'manual' | 'voice'
   audioDeviceId: '', // system default microphone
   micEnabled: true,
-  voiceSensitivity: 70,
-  updateSpeed: 150,
-  autoSkipAhead: true,
-  pauseOnSilence: true,
-  leadWords: 3,
   analyticsEnabled: true,
 };
+
+export function createWelcomeScript(id = 'default-script'): ScriptItem {
+  return {
+    id,
+    title: 'Welcome to Flow',
+    description: 'Sample intro script — edit or replace anytime',
+    text:
+      'Welcome to Flow, your floating Dynamic Island teleprompter. Keep your eyes right near the camera while your script glides smoothly along the top edge of your screen. In Voice Follow mode, Flow listens locally and moves ahead word by word as you speak, or switch to Manual mode to pace yourself at a steady speed. You stay hidden from Zoom, Meet, and OBS recordings automatically while screen capture exclusion is enabled. Press Space to pause, use the arrow keys to adjust speed, and press Escape whenever you want to return to the editor.',
+    wpm: DEFAULT_SETTINGS.speed,
+  };
+}
 
 export function createEmptyScript(id = `script-${Date.now()}`): ScriptItem {
   return {

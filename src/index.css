@@ -33,6 +33,30 @@
   --accent: #38bdf8;
 }
 
+.glass {
+  --bg-canvas: rgba(14, 14, 16, 0.24);
+  --bg-sidebar: rgba(22, 22, 25, 0.36);
+  --bg-card: rgba(255, 255, 255, 0.055);
+  --border-subtle: rgba(255, 255, 255, 0.11);
+  --border-muted: rgba(255, 255, 255, 0.18);
+  --border-active: rgba(255, 255, 255, 0.30);
+  --text-primary: #f7f7f8;
+  --text-secondary: rgba(235, 235, 240, 0.72);
+  --text-tertiary: rgba(212, 212, 218, 0.50);
+  --hover-bg: rgba(255, 255, 255, 0.09);
+  --active-bg: rgba(255, 255, 255, 0.15);
+  --accent: #ffffff;
+  --ease-glass-spring: cubic-bezier(0.3, 1.5, 0.5, 1);
+  --glass-specular-rim:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.07),
+    0 14px 36px -12px rgba(0, 0, 0, 0.65);
+}
+
+:root {
+  --ease-glass-spring: cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
 html, body, #root {
   width: 100%;
   height: 100%;
@@ -154,6 +178,14 @@ input[type="range"]::-webkit-slider-thumb:active {
   background: #38bdf8;
 }
 
+.glass .toggle-switch.active {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.glass .toggle-switch.active .toggle-knob {
+  background: #111113;
+}
+
 .toggle-knob {
   position: absolute;
   top: 2px;
@@ -177,30 +209,6 @@ input[type="range"]::-webkit-slider-thumb:active {
 
 .no-drag {
   -webkit-app-region: no-drag;
-}
-
-/* Animated audio waveform bars */
-@keyframes barPulse1 {
-  0%, 100% { height: 4px; }
-  50% { height: 12px; }
-}
-@keyframes barPulse2 {
-  0%, 100% { height: 6px; }
-  50% { height: 14px; }
-}
-@keyframes barPulse3 {
-  0%, 100% { height: 4px; }
-  50% { height: 10px; }
-}
-
-.pulse-bar-1 {
-  animation: barPulse1 1.1s ease-in-out infinite;
-}
-.pulse-bar-2 {
-  animation: barPulse2 0.9s ease-in-out infinite 0.15s;
-}
-.pulse-bar-3 {
-  animation: barPulse3 1.2s ease-in-out infinite 0.3s;
 }
 
 /* Custom utility for hidden sleek scrollbars */
@@ -291,14 +299,11 @@ input[type="range"]::-webkit-slider-thumb:active {
 
 @keyframes notchEntrance {
   0% {
-    transform: translate3d(0, -18px, 0) scale(0.32, 0.16);
+    transform: translate3d(0, -18px, 0);
     opacity: 0;
   }
-  22% {
-    opacity: 1;
-  }
   100% {
-    transform: translate3d(0, 0, 0) scale(1, 1);
+    transform: translate3d(0, 0, 0);
     opacity: 1;
   }
 }
@@ -306,7 +311,7 @@ input[type="range"]::-webkit-slider-thumb:active {
 @keyframes notchContentReveal {
   0% {
     opacity: 0;
-    transform: translate3d(0, 6px, 0);
+    transform: translate3d(0, 4px, 0);
   }
   100% {
     opacity: 1;
@@ -314,13 +319,31 @@ input[type="range"]::-webkit-slider-thumb:active {
   }
 }
 
-.animate-notch-entrance {
-  animation: notchEntrance 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+@keyframes popoverIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-popover-in {
+  animation: popoverIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
   transform-origin: top center;
 }
 
+/* Pure translate3d + opacity (no scale resampling on the live WebGL2 canvas -> silky smooth) */
+.animate-notch-entrance {
+  animation: notchEntrance 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transform-origin: top center;
+  will-change: transform, opacity;
+}
+
 .animate-notch-content {
-  animation: notchContentReveal 240ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
+  animation: none;
 }
 
 /* App-wide micro-interactions */
@@ -330,4 +353,138 @@ input[type="range"]::-webkit-slider-thumb:active {
 
 .interactive-micro:active {
   transform: scale(0.97);
+}
+
+/* =========================================================================
+   GLASS MODE — LIGHTWEIGHT EDITOR SHELL + REAL SHADER ON TELEPROMPTER ONLY
+   Editor uses simple flat translucent dark surfaces (zero backdrop-filter,
+   zero viewport radial gradients, zero stacked inset shadows) for instant
+   app startup & buttery scrolling. The WebGL2 liquid glass refraction shader
+   runs exclusively on the floating Dynamic Island teleprompter.
+   ========================================================================= */
+
+.glass-app-shell {
+  background-color: #0f0f11;
+}
+
+.glass .glass-sidebar {
+  background-color: #141416 !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.glass .glass-sidebar-right {
+  background-color: #141416 !important;
+  border-left: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.glass .glass-main {
+  background-color: #0d0d0f !important;
+}
+
+/* Lightweight translucent cards inside editor/settings (matches dark theme cost) */
+.glass main .rounded-2xl[class*="bg-[#f5f6f8]"],
+.glass aside .rounded-2xl[class*="bg-[#eaecf0]"] {
+  background-color: rgba(255, 255, 255, 0.04) !important;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+/* Inner pill toolbars in Settings */
+.glass main .rounded-2xl[class*="bg-white"] {
+  background-color: rgba(255, 255, 255, 0.055) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Active blue pills/toggles become crisp optical platinum in Glass mode */
+.glass [class~="dark:bg-sky-500"],
+.glass [class~="bg-sky-500"] {
+  background-color: rgba(255, 255, 255, 0.92) !important;
+  color: #111113 !important;
+}
+/* Ensure ON toggle knobs stay high-contrast obsidian against the bright platinum track */
+.glass .rounded-full[class~="dark:bg-sky-500"] > .rounded-full,
+.glass .rounded-full[class~="bg-sky-500"] > .rounded-full {
+  background-color: #111113 !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+/* Subtle crisp OFF toggle track so contrast stays balanced */
+.glass .rounded-full[class~="dark:bg-zinc-700"] {
+  background-color: rgba(255, 255, 255, 0.16) !important;
+}
+.glass [class~="dark:text-sky-400"],
+.glass [class~="text-sky-400"],
+.glass [class~="text-sky-300"] {
+  color: #f4f4f5 !important;
+}
+.glass [class~="dark:bg-sky-500/15"],
+.glass [class~="dark:bg-sky-500/20"],
+.glass [class~="bg-sky-500/15"],
+.glass [class~="bg-sky-500/20"] {
+  background-color: rgba(255, 255, 255, 0.14) !important;
+  color: #f4f4f5 !important;
+}
+.glass [class~="dark:bg-sky-950/60"] {
+  background-color: rgba(255, 255, 255, 0.14) !important;
+  color: #f4f4f5 !important;
+}
+
+/* Clean optical liquid glass depth shell for Dynamic Island notch (no harsh white stroke) */
+.glass-notch-shell {
+  box-shadow:
+    inset 0 -18px 30px -22px rgba(255, 255, 255, 0.16),
+    0 18px 40px -10px rgba(0, 0, 0, 0.50),
+    0 4px 14px -4px rgba(0, 0, 0, 0.30);
+}
+
+.glass-notch-fallback {
+  backdrop-filter: blur(var(--glass-blur, 2.5px)) saturate(1.12);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 2.5px)) saturate(1.12);
+  background: linear-gradient(
+    180deg,
+    rgba(24, 24, 26, var(--glass-alpha, 0.12)) 0%,
+    rgba(16, 16, 18, var(--glass-alpha, 0.18)) 100%
+  );
+}
+
+/* Quick Tuning glass popover matching neutral BubuOS Menu glass */
+.glass-popover {
+  background: linear-gradient(
+    180deg,
+    rgba(28, 28, 32, 0.52) 0%,
+    rgba(16, 16, 18, 0.62) 100%
+  );
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.20),
+    0 18px 40px -12px rgba(0, 0, 0, 0.68);
+}
+
+.glass-spring {
+  transition-timing-function: var(--ease-glass-spring);
+}
+
+.glass input[type="range"] {
+  --slider-fill: rgba(255, 255, 255, 0.90);
+  --slider-track: rgba(255, 255, 255, 0.18);
+}
+
+.glass input[type="range"]::-webkit-slider-thumb {
+  background: #ffffff;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+}
+
+.glass ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+}
+.glass ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

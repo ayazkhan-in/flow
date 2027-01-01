@@ -9,14 +9,12 @@ export const OverlayView: React.FC = () => {
   const [sessionKey, setSessionKey] = useState<number>(0);
   const [isVisible, setIsVisible] = useState<boolean>(!window.electronAPI);
 
-  // Sync dark/light theme class on document.documentElement
+  // Sync light/dark/glass theme classes on document.documentElement
   useEffect(() => {
-    const isDark = settings.theme === 'dark';
-    if (isDark) {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
+    const isGlass = settings.theme === 'glass';
+    const isDark = settings.theme === 'dark' || isGlass;
+    document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.classList.toggle('glass', isGlass);
     document.documentElement.setAttribute('data-theme', settings.theme || 'light');
   }, [settings.theme]);
 
@@ -28,8 +26,8 @@ export const OverlayView: React.FC = () => {
       if (savedScript !== null) setScript(savedScript);
       if (savedSettings) {
         const parsed = JSON.parse(savedSettings);
-        if (!parsed.width || parsed.width === 420 || parsed.width === 480 || parsed.width > 760 || parsed.width < 380) {
-          parsed.width = 560;
+        if (typeof parsed.width === 'number' && Number.isFinite(parsed.width)) {
+          parsed.width = Math.min(900, Math.max(380, parsed.width));
         }
         setSettings({ ...DEFAULT_SETTINGS, ...parsed });
       }

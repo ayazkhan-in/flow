@@ -23,17 +23,13 @@ export interface PrompterSettings {
   highlightActiveLine: boolean; // spotlight current line
   showTimeRemaining: boolean;
   notchGlow: boolean; // subtle glowing border
-  theme: 'light' | 'dark'; // Clean luminous light or Obsidian dark
+  theme: 'light' | 'dark' | 'glass'; // Clean luminous light, Obsidian dark, or BubuOS Liquid Glass
+  glassFrosting?: number; // 0 - 100 frosting amount for Liquid Glass theme
 
-  // Voice Follow Settings
+  // Voice Follow Settings (powered by tinyASR)
   playbackMode: 'manual' | 'voice';
   audioDeviceId: string;
   micEnabled?: boolean; // Controls whether mic hardware is actively capturing
-  voiceSensitivity: number; // 1 - 100
-  updateSpeed?: number; // Sweep responsiveness in ms (e.g. 150)
-  autoSkipAhead?: boolean;
-  pauseOnSilence?: boolean;
-  leadWords?: number; // Reading eye-lead: words ahead of speech to offset detection latency (default: 3)
   analyticsEnabled?: boolean; // Opt-in/out for anonymous PostHog telemetry
 }
 
@@ -82,16 +78,27 @@ export interface VoiceEngineStatus {
   modelLoaded: boolean;
   engineName?: string;
   vadReady?: boolean;
+  threads?: number;
   error?: string | null;
 }
 
+export interface TinyAsrWordEvent {
+  text: string;
+  start?: number;
+  end?: number;
+  join?: boolean;
+}
+
 export interface VoiceStreamEvent {
-  type: 'speech-state' | 'transcript';
-  utteranceId?: number;
-  text?: string;
-  isSpeaking: boolean;
-  isEndpoint?: boolean;
+  type: 'commit' | 'partial' | 'replace' | 'eou' | 'error';
+  sessionId?: number;
+  words?: TinyAsrWordEvent[];
+  open?: TinyAsrWordEvent[];
+  tail?: TinyAsrWordEvent[];
+  at?: number;
+  p?: number;
   latencyMs?: number;
+  error?: string;
 }
 
 export type UpdateStatusKind =
@@ -111,12 +118,29 @@ export interface UpdateState {
   error?: string | null;
 }
 
+export interface OverlayBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface OverlayCaptureContext {
+  sourceId: string | null;
+  displayBounds: OverlayBounds;
+  overlayBounds: OverlayBounds;
+  scaleFactor: number;
+  captureExclusion: boolean;
+}
+
 export interface ElectronAPI {
   isElectron: boolean;
   getDisplays: () => Promise<DisplayInfo[]>;
   getCaptureStatus: () => Promise<CaptureStatus>;
   setCaptureExclusion: (enabled: boolean) => Promise<{ success: boolean; message: string }>;
-  getPrompterData: () => Promise<{ script: string; settings: PrompterSettings; isActive?: boolean }>;
+  getOverlayCaptureContext?: () => Promise<OverlayCaptureContext | null>;
+  onOverlayBoundsChanged?: (callback: (bounds: OverlayBounds) => void) => () => void;
+  getPrompterData: () => Promise<{ script: string; settings: PrompterSettings; isActive?: boolean; hasPersistedSettings?: boolean }>;
   startPrompter: (payload: { script: string; settings: PrompterSettings }) => Promise<void>;
   stopPrompter: () => Promise<void>;
   setOverlayExpanded?: (expanded: boolean) => Promise<{ success: boolean }>;
@@ -141,11 +165,11 @@ export interface ElectronAPI {
   isWindowMaximized?: () => Promise<boolean>;
   onMaximizeChange?: (callback: (isMaximized: boolean) => void) => () => void;
 
-  // Streaming Voice Recognition (Zipformer2 + Silero VAD)
+  // Streaming Voice Recognition (tinyASR WASM + built-in Silero VAD)
   getVoiceStatus: () => Promise<VoiceEngineStatus>;
-  startVoiceEngine: () => Promise<{ success: boolean; error?: string }>;
+  startVoiceEngine: (scriptText?: string) => Promise<{ success: boolean; error?: string }>;
   stopVoiceEngine: () => Promise<void>;
-  resetVoiceStream: () => Promise<void>;
+  resetVoiceStream: (scriptText?: string) => Promise<void>;
   sendAudioChunk: (samples16k: Float32Array) => void;
   onVoiceEvent: (callback: (event: VoiceStreamEvent) => void) => () => void;
 }

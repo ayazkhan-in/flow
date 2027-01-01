@@ -24,9 +24,9 @@ import {
   Maximize2,
   Plus,
   Trash2,
-  Crosshair,
   CirclePause,
   Gauge,
+  Droplet,
   Sparkles,
   Copy,
   Download,
@@ -63,6 +63,7 @@ import flowLogoBlack from '../assets/flow-logo-black.png';
 import flowLogoWhite from '../assets/flow-logo-white.png';
 import wallpaperLight from '../assets/wallpaper-light.jpg';
 import wallpaperDark from '../assets/wallpaper-dark.jpg';
+import glassPreviewBackdrop from '../assets/wallpaper-glass.jpg';
 
 interface EditorViewProps {
   script: string;
@@ -97,7 +98,10 @@ export const EditorView: React.FC<EditorViewProps> = ({
   setSettings,
   onStartPrompter,
 }) => {
-  const isDark = settings.theme === 'dark';
+  const isGlass = settings.theme === 'glass';
+  const isDark = settings.theme === 'dark' || isGlass;
+  const nextTheme: PrompterSettings['theme'] =
+    settings.theme === 'light' ? 'dark' : settings.theme === 'dark' ? 'glass' : 'light';
   const [activeNav, setActiveNav] = useState<'script' | 'settings'>('script');
   const [appVersion, setAppVersion] = useState<string>(
     () => (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0')
@@ -310,8 +314,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
     if (litCount === lastActiveBarsRef.current) return;
     lastActiveBarsRef.current = litCount;
 
-    const dark = settings.theme === 'dark';
-    const offBg = dark ? '#27272a' : '#e5e7eb';
+    const dark = settings.theme === 'dark' || settings.theme === 'glass';
+    const offBg = dark ? (settings.theme === 'glass' ? 'rgba(255, 255, 255, 0.14)' : '#27272a') : '#e5e7eb';
     const onBg = '#22c55e';
     for (let i = 0; i < totalBars; i++) {
       const el = vuBarRefs.current[i];
@@ -428,8 +432,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
       onSpeechStateChange: (spk) => setIsTestSpeaking(spk),
     });
 
-    const sensFactor = Math.min(100, Math.max(1, settings.voiceSensitivity || 70));
-    capture.vadThreshold = 0.035 - (sensFactor / 100) * 0.020;
+    capture.vadThreshold = 0.021;
 
     capture.start(settings.audioDeviceId).catch(() => {});
     testCaptureRef.current = capture;
@@ -440,7 +443,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
         testCaptureRef.current = null;
       }
     };
-  }, [settings.playbackMode, settings.micEnabled, settings.audioDeviceId, settings.voiceSensitivity, isPrompterRunning, updateVuMeter]);
+  }, [settings.playbackMode, settings.micEnabled, settings.audioDeviceId, isPrompterRunning, updateVuMeter]);
 
   // Sync theme color on VU meter bars when theme switches while idle
   useEffect(() => {
@@ -509,7 +512,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
     setIsLoadingVoiceEngine(true);
     setVoiceEngineLoadError(null);
     try {
-      const res = await window.electronAPI.startVoiceEngine();
+      const res = await window.electronAPI.startVoiceEngine(script);
       const status = await window.electronAPI.getVoiceStatus();
       setVoiceEngineStatus(status);
       trackEvent('voice_engine_loaded', { success: Boolean(res?.success) });
@@ -522,7 +525,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
     } finally {
       setIsLoadingVoiceEngine(false);
     }
-  }, [isLoadingVoiceEngine]);
+  }, [isLoadingVoiceEngine, script]);
 
   const handleUnloadVoiceEngine = useCallback(async () => {
     if (!window.electronAPI?.stopVoiceEngine) return;
@@ -680,11 +683,11 @@ export const EditorView: React.FC<EditorViewProps> = ({
   };
 
   return (
-    <div className="flex h-screen w-screen bg-[#ffffff] dark:bg-[#09090b] text-[#18181b] dark:text-[#f4f4f5] overflow-hidden select-none font-sans antialiased transition-colors duration-200">
+    <div className={`flex h-screen w-screen bg-[#ffffff] dark:bg-[#09090b] text-[#18181b] dark:text-[#f4f4f5] overflow-hidden select-none font-sans antialiased transition-colors duration-200 ${isGlass ? 'glass-app-shell' : ''}`}>
       {/* =========================================================================
           LEFT SIDEBAR (Navigation, Recents, Brand, Protection & Minimal Theme Switch)
           ========================================================================= */}
-      <aside className="w-[240px] shrink-0 bg-[#f5f6f8] dark:bg-[#111113] flex flex-col justify-between p-4.5 pt-3.5 select-none transition-colors duration-200">
+      <aside className="glass-sidebar w-[240px] shrink-0 bg-[#f5f6f8] dark:bg-[#111113] flex flex-col justify-between p-4.5 pt-3.5 select-none transition-colors duration-200">
         <div className="flex flex-col h-full">
           {/* Brand Header & Window Drag Area */}
           <div
@@ -840,29 +843,31 @@ export const EditorView: React.FC<EditorViewProps> = ({
             {/* Small Minimal Theme Switcher */}
             <div className="flex items-center justify-between px-2 py-1.5 text-xs rounded-lg transition-colors hover:bg-[#eceef2] dark:hover:bg-[#1f1f23]">
               <div className="flex items-center gap-2">
-                {isDark ? (
+                {isGlass ? (
+                  <Droplet className="w-3.5 h-3.5 text-zinc-200 stroke-[1.9] transition-transform duration-200" />
+                ) : isDark ? (
                   <Moon className="w-3.5 h-3.5 text-[#52525b] dark:text-[#a1a1aa] stroke-[1.9] transition-transform duration-200" />
                 ) : (
                   <Sun className="w-3.5 h-3.5 text-[#52525b] dark:text-[#a1a1aa] stroke-[1.9] transition-transform duration-200" />
                 )}
                 <span className="font-medium text-[12px] text-[#374151] dark:text-[#d4d4d8]">
-                  {isDark ? 'Dark mode' : 'Light mode'}
+                  {isGlass ? 'Liquid Glass' : isDark ? 'Dark mode' : 'Light mode'}
                 </span>
               </div>
               <button
                 type="button"
-                onClick={() => updateSetting('theme', isDark ? 'light' : 'dark')}
-                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                  isDark ? 'bg-sky-500' : 'bg-zinc-200'
+                onClick={() => updateSetting('theme', nextTheme)}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-medium transition-all duration-200 cursor-pointer active:scale-95 ${
+                  isGlass
+                    ? 'bg-white/14 text-zinc-100 hover:bg-white/22 border border-white/20'
+                    : isDark
+                      ? 'bg-[#27272a] text-zinc-300 hover:bg-[#323238]'
+                      : 'bg-[#e6e8ed] text-[#374151] hover:bg-[#d9dce3]'
                 }`}
-                aria-label="Toggle dark mode"
-                title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+                aria-label="Cycle theme"
+                title={`Switch to ${nextTheme === 'glass' ? 'Liquid Glass' : nextTheme === 'dark' ? 'Dark' : 'Light'} mode`}
               >
-                <span
-                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
-                    isDark ? 'translate-x-4' : 'translate-x-0'
-                  }`}
-                />
+                {nextTheme === 'glass' ? 'Glass' : nextTheme === 'dark' ? 'Dark' : 'Light'}
               </button>
             </div>
 
@@ -962,13 +967,21 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   </button>
                   <button
                     onClick={() => {
-                      updateSetting('theme', isDark ? 'light' : 'dark');
+                      updateSetting('theme', nextTheme);
                       setShowSidebarMenu(false);
                     }}
                     className="w-full text-left px-3 py-1.5 hover:bg-[#eceef2] dark:hover:bg-[#27272a] flex items-center gap-2 transition-colors cursor-pointer"
                   >
-                    {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                    <span>Switch to {isDark ? 'Light' : 'Dark'} Mode</span>
+                    {nextTheme === 'glass' ? (
+                      <Droplet className="w-3.5 h-3.5" />
+                    ) : nextTheme === 'light' ? (
+                      <Sun className="w-3.5 h-3.5" />
+                    ) : (
+                      <Moon className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      Switch to {nextTheme === 'glass' ? 'Glass' : nextTheme === 'dark' ? 'Dark' : 'Light'} Mode
+                    </span>
                   </button>
                   {window.electronAPI?.checkForUpdates && (
                     <button
@@ -1004,7 +1017,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
       {/* =========================================================================
           CENTER WORKSPACE (Header breadcrumbs, Document Editor, Formatting Toolbar)
           ========================================================================= */}
-      <main className="flex-1 flex flex-col bg-[#ffffff] dark:bg-[#09090b] overflow-hidden min-w-0 transition-colors duration-200">
+      <main className="glass-main flex-1 flex flex-col bg-[#ffffff] dark:bg-[#09090b] overflow-hidden min-w-0 transition-colors duration-200">
         {/* Top Header Navigation Row (Breadcrumbs, History Arrows, More Options) */}
         <header
           onDoubleClick={handleToggleMaximize}
@@ -1347,7 +1360,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
               >
                 <div className="absolute inset-0 rounded-xl overflow-hidden pointer-events-none">
                   <img
-                    src={isDark ? wallpaperDark : wallpaperLight}
+                    src={isGlass ? glassPreviewBackdrop : isDark ? wallpaperDark : wallpaperLight}
                     alt=""
                     className="w-full h-full object-cover object-top select-none transition-opacity duration-200"
                   />
@@ -1367,6 +1380,9 @@ export const EditorView: React.FC<EditorViewProps> = ({
                     settings={{ ...settings, playbackMode: 'manual' }}
                     isPreview={true}
                     initialPlaying={true}
+                    glassBackdropSrc={isGlass ? glassPreviewBackdrop : undefined}
+                    glassStageWidth={isGlass ? (previewStageWidth + 24) / previewScale : undefined}
+                    glassStageHeight={isGlass ? scaledHeight / previewScale : undefined}
                     onUpdateSettings={updateSettings}
                   />
                 </div>
@@ -1859,32 +1875,75 @@ export const EditorView: React.FC<EditorViewProps> = ({
             </div>
 
             {/* Appearance Theme */}
-            <div className="p-5 rounded-2xl bg-[#f5f6f8] dark:bg-[#151517] flex items-center justify-between transition-colors">
-              <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Theme</h3>
-              <div className="flex items-center p-1 bg-[#e6e8ed] dark:bg-[#232327] rounded-xl">
-                <button
-                  onClick={() => updateSetting('theme', 'light')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    !isDark
-                      ? 'bg-white text-[#18181b] shadow-xs'
-                      : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5]'
-                  }`}
-                >
-                  <Sun className="w-3.5 h-3.5 stroke-[1.9]" />
-                  <span>Light</span>
-                </button>
-                <button
-                  onClick={() => updateSetting('theme', 'dark')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    isDark
-                      ? 'bg-[#323238] text-white shadow-xs'
-                      : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5]'
-                  }`}
-                >
-                  <Moon className="w-3.5 h-3.5 stroke-[1.9]" />
-                  <span>Dark</span>
-                </button>
+            <div className="p-5 rounded-2xl bg-[#f5f6f8] dark:bg-[#151517] space-y-4 transition-colors">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-semibold text-sm text-[#18181b] dark:text-[#f4f4f5]">Theme</h3>
+                  {isGlass && (
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                      Lightweight dark editor with real-time liquid glass on the teleprompter
+                    </p>
+                  )}
+                </div>
+                <div className="flex items-center p-1 bg-[#e6e8ed] dark:bg-[#232327] rounded-xl gap-0.5">
+                  <button
+                    onClick={() => updateSetting('theme', 'light')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer active:scale-95 ${
+                      settings.theme === 'light'
+                        ? 'bg-white text-[#18181b] shadow-xs'
+                        : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5]'
+                    }`}
+                  >
+                    <Sun className="w-3.5 h-3.5 stroke-[1.9]" />
+                    <span>Light</span>
+                  </button>
+                  <button
+                    onClick={() => updateSetting('theme', 'dark')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer active:scale-95 ${
+                      settings.theme === 'dark'
+                        ? 'bg-[#323238] text-white shadow-xs'
+                        : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5]'
+                    }`}
+                  >
+                    <Moon className="w-3.5 h-3.5 stroke-[1.9]" />
+                    <span>Dark</span>
+                  </button>
+                  <button
+                    onClick={() => updateSetting('theme', 'glass')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer active:scale-95 ${
+                      isGlass
+                        ? 'bg-white/18 text-white shadow-xs ring-1 ring-white/25'
+                        : 'text-[#6b7280] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-[#f4f4f5]'
+                    }`}
+                  >
+                    <Droplet className="w-3.5 h-3.5 stroke-[1.9]" />
+                    <span>Glass</span>
+                  </button>
+                </div>
               </div>
+
+              {isGlass && (
+                <div className="pt-3 border-t border-white/10 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-zinc-300">Glass Frosting</span>
+                    <span className="font-mono tabular-nums text-[11px] font-semibold text-zinc-100">
+                      {settings.glassFrosting ?? 40}%
+                    </span>
+                  </div>
+                  <RangeSlider
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={settings.glassFrosting ?? 40}
+                    onChange={(e) => updateSetting('glassFrosting', Number(e.target.value))}
+                    className="w-full cursor-pointer"
+                  />
+                  <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                    <span>Clear lens</span>
+                    <span>Matte frosted</span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Target Display */}
@@ -1958,10 +2017,10 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 </div>
                 <p className="text-xs text-[#6b7280] dark:text-[#a1a1aa] mt-0.5">
                   {voiceEngineStatus?.running
-                    ? 'Zipformer2 Streaming + Silero VAD ready.'
+                    ? 'tinyASR (INT4 WASM + built-in Silero VAD) ready.'
                     : voiceEngineStatus?.available
                       ? 'Auto-loads on start or preload here for zero delay.'
-                      : 'Voice engine model files not found.'}
+                      : 'tinyASR model files not found.'}
                 </p>
                 {voiceEngineLoadError && (
                   <p className="text-[11px] text-red-500 mt-0.5">{voiceEngineLoadError}</p>
@@ -2056,7 +2115,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
       {/* =========================================================================
           RIGHT SIDEBAR (Voice Follow Settings, Start Teleprompter CTA, VU Meter, Shortcuts)
           ========================================================================= */}
-      <aside className="w-[340px] shrink-0 bg-[#f5f6f8] dark:bg-[#111113] flex flex-col justify-between p-6 pt-3.5 select-none overflow-y-auto transition-colors duration-200">
+      <aside className="glass-sidebar-right w-[340px] shrink-0 bg-[#f5f6f8] dark:bg-[#111113] flex flex-col justify-between p-6 pt-3.5 select-none overflow-y-auto transition-colors duration-200">
         <div className="space-y-4">
           {/* Top Custom Window Titlebar Controls */}
           <div
@@ -2303,97 +2362,13 @@ export const EditorView: React.FC<EditorViewProps> = ({
 
           {/* 5. Voice Follow Settings (Or Manual Scroll Settings when in Manual mode) */}
           {settings.playbackMode === 'voice' ? (
-            <div className="space-y-4">
+            <div className="space-y-2.5">
               <div className="text-[13px] font-semibold text-[#18181b] dark:text-[#f4f4f5] tracking-tight">
-                Voice Follow Settings
+                Voice Follow
               </div>
-
-              {/* Match Sensitivity */}
-              <div>
-                <div className="flex items-center justify-between text-xs font-medium text-[#374151] dark:text-[#d4d4d8] mb-2">
-                  <span>Match Sensitivity</span>
-                  <span>{settings.voiceSensitivity || 70}%</span>
-                </div>
-                <RangeSlider
-                  min={10}
-                  max={100}
-                  value={settings.voiceSensitivity || 70}
-                  onChange={(e) => updateSetting('voiceSensitivity', Number(e.target.value))}
-                  className="w-full cursor-pointer"
-                />
-              </div>
-
-              {/* Update Speed */}
-              <div>
-                <div className="flex items-center justify-between text-xs font-medium text-[#374151] dark:text-[#d4d4d8] mb-2">
-                  <span>Update Speed</span>
-                  <span>{settings.updateSpeed || 150} ms</span>
-                </div>
-                <RangeSlider
-                  min={50}
-                  max={500}
-                  step={25}
-                  value={Math.min(500, Math.max(50, settings.updateSpeed || 150))}
-                  onChange={(e) => updateSetting('updateSpeed', Number(e.target.value))}
-                  className="w-full cursor-pointer"
-                />
-              </div>
-
-              {/* Reading Lead (Words Ahead) */}
-              <div>
-                <div className="flex items-center justify-between text-xs font-medium text-[#374151] dark:text-[#d4d4d8] mb-1.5">
-                  <span>Reading Lead</span>
-                  <span className="font-mono text-[11px] text-[#6b7280] dark:text-[#a1a1aa]">+{settings.leadWords ?? 3} words</span>
-                </div>
-                <RangeSlider
-                  min={0}
-                  max={6}
-                  step={1}
-                  value={settings.leadWords ?? 3}
-                  onChange={(e) => updateSetting('leadWords', Number(e.target.value))}
-                  className="w-full cursor-pointer"
-                />
-              </div>
-
-              {/* Auto skip ahead Switch */}
-              <div className="flex items-center justify-between pt-1">
-                <div className="flex items-center gap-2 text-xs font-medium text-[#18181b] dark:text-[#f4f4f5]">
-                  <Crosshair className="w-4 h-4 text-[#374151] dark:text-[#a1a1aa] stroke-[1.8]" />
-                  <span>Auto skip ahead</span>
-                </div>
-                <div
-                  onClick={() => updateSetting('autoSkipAhead', !settings.autoSkipAhead)}
-                  className={`w-9 h-5 rounded-full transition-colors cursor-pointer relative ${
-                    settings.autoSkipAhead !== false ? 'bg-[#2563eb] dark:bg-sky-500' : 'bg-zinc-200 dark:bg-zinc-700'
-                  }`}
-                >
-                  <div
-                    className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-transform shadow-xs ${
-                      settings.autoSkipAhead !== false ? 'translate-x-4.5' : 'translate-x-0.5'
-                    }`}
-                  />
-                </div>
-              </div>
-
-              {/* Pause on silence Switch */}
-              <div className="flex items-center justify-between pt-1">
-                <div className="flex items-center gap-2 text-xs font-medium text-[#18181b] dark:text-[#f4f4f5]">
-                  <CirclePause className="w-4 h-4 text-[#374151] dark:text-[#a1a1aa] stroke-[1.8]" />
-                  <span>Pause on silence</span>
-                </div>
-                <div
-                  onClick={() => updateSetting('pauseOnSilence', !settings.pauseOnSilence)}
-                  className={`w-9 h-5 rounded-full transition-colors cursor-pointer relative ${
-                    settings.pauseOnSilence !== false ? 'bg-[#2563eb] dark:bg-sky-500' : 'bg-zinc-200 dark:bg-zinc-700'
-                  }`}
-                >
-                  <div
-                    className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-transform shadow-xs ${
-                      settings.pauseOnSilence !== false ? 'translate-x-4.5' : 'translate-x-0.5'
-                    }`}
-                  />
-                </div>
-              </div>
+              <p className="text-[12px] leading-relaxed text-[#6b7280] dark:text-[#a1a1aa]">
+                Powered by <span className="font-medium text-[#18181b] dark:text-[#f4f4f5]">tinyASR</span>. Follows the exact word you speak on-device with built-in voice activity detection, pause handling, and script vocabulary biasing.
+              </p>
             </div>
           ) : (
             /* Manual Mode Settings */

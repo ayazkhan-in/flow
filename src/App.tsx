@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { PrompterSettings, ScriptItem } from './types';
-import { DEFAULT_SETTINGS, createEmptyScript } from './constants';
+import { DEFAULT_SETTINGS, createEmptyScript, createWelcomeScript } from './constants';
 import { EditorView } from './components/EditorView';
 import { OverlayView } from './components/OverlayView';
 import { DynamicIslandPrompter } from './components/DynamicIslandPrompter';
@@ -27,7 +27,7 @@ function loadSavedScripts(): ScriptItem[] {
   } catch {
     // Fall back to a fresh empty script
   }
-  return [createEmptyScript('default-script')];
+  return [createWelcomeScript('default-script')];
 }
 
 export const App: React.FC = () => {
@@ -67,14 +67,8 @@ export const App: React.FC = () => {
       const saved = localStorage.getItem('notch_prompter_settings');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (
-          !parsed.width ||
-          parsed.width === 420 ||
-          parsed.width === 480 ||
-          parsed.width > 760 ||
-          parsed.width < 380
-        ) {
-          parsed.width = 560;
+        if (typeof parsed.width === 'number' && Number.isFinite(parsed.width)) {
+          parsed.width = Math.min(900, Math.max(380, parsed.width));
         }
         return { ...DEFAULT_SETTINGS, ...parsed };
       }
@@ -84,14 +78,43 @@ export const App: React.FC = () => {
     }
   });
 
-  // Sync dark/light theme class on document.documentElement
+  const initialSettingsRef = useRef(settings);
+
+  // Hydrate persisted preferences from Electron main process and keep editor in sync with overlay changes
   useEffect(() => {
-    const isDark = settings.theme === 'dark';
-    if (isDark) {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
+    if (viewParam === 'overlay' || !window.electronAPI) return;
+    let active = true;
+
+    window.electronAPI
+      .getPrompterData()
+      .then((data) => {
+        if (!active || !data) return;
+        if (data.hasPersistedSettings && data.settings) {
+          setSettings((prev) => ({ ...prev, ...data.settings }));
+        } else {
+          // One-time migration of existing localStorage preferences to disk
+          window.electronAPI?.updateSettings(initialSettingsRef.current);
+        }
+      })
+      .catch(console.warn);
+
+    const unsubSettings = window.electronAPI.onSettingsUpdate((updated) => {
+      if (!active || !updated) return;
+      setSettings((prev) => ({ ...prev, ...updated }));
+    });
+
+    return () => {
+      active = false;
+      unsubSettings?.();
+    };
+  }, [viewParam]);
+
+  // Sync light/dark/glass theme classes on document.documentElement
+  useEffect(() => {
+    const isGlass = settings.theme === 'glass';
+    const isDark = settings.theme === 'dark' || isGlass;
+    document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.classList.toggle('glass', isGlass);
     document.documentElement.setAttribute('data-theme', settings.theme || 'light');
   }, [settings.theme]);
 
